@@ -312,3 +312,19 @@ fn back_hides_the_keyboard_first_and_the_triangle_points_down_meanwhile() {
     tap(&mut s, BACK_X, BAR_Y);
     assert!(a.pump(&mut s, RED).iter().any(|e| e.kind == ev::CLOSE_REQUEST), "the second Back closes the page");
 }
+
+#[test]
+fn every_key_of_every_layer_is_on_the_screen_and_none_overlap() {
+    for (w, h) in [(540, 1170), (1024, 768), (360, 640), (2340, 1080)] {
+        let area = Rect::new(0, 0, w, osk::height(w, h));
+        for st in [osk::State::default(), osk::State { shift: true, symbols: false }, osk::State { shift: false, symbols: true }] {
+            let keys = osk::layout(area, st);
+            for (i, (r, k)) in keys.iter().enumerate() {
+                assert!(r.x >= 0 && r.right() <= w && r.y >= 0 && r.bottom() <= area.h, "{k:?} at {r:?} is off a {w}x{h} screen ({st:?})");
+                for (r2, k2) in &keys[i + 1..] {
+                    assert!(!r.overlaps(r2), "{k:?} and {k2:?} overlap ({st:?})");
+                }
+            }
+        }
+    }
+}
