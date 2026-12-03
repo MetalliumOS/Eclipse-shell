@@ -19,6 +19,9 @@ use metallium_programs::*;
 
 #[path = "../logo.rs"]
 mod logo;
+#[allow(dead_code)]
+#[path = "../sysinfo.rs"]
+mod sysinfo;
 
 const KEY_ENTER: u32 = 28;
 const KEY_BACKSPACE: u32 = 14;
@@ -141,73 +144,8 @@ impl Term {
 
     /// The machine summary beside the chip logo, as the OS console's `fetch` prints it.
     fn fetch(&mut self) {
-        let sys = |page: u64| svc(SYSINFO, page, 0, 0, 0, 0);
-        let name = |a: u64, b: u64| {
-            let bytes: Vec<u8> = a
-                .to_le_bytes()
-                .iter()
-                .chain(b.to_le_bytes().iter())
-                .copied()
-                .take_while(|&c| c != 0)
-                .collect();
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
-        let (s0, s1, dev) = (sys(0), sys(1), sys(19));
-        let hz = s0[5].max(1);
-        let secs = ticks() / hz;
-        let (implementer, part) = (s0[1] >> 24 & 0xff, s0[1] >> 4 & 0xfff);
-        let cpu = match (implementer, part) {
-            (0x00, _) | (0x51, _) => String::from("QEMU virtual CPU"),
-            (0x41, 0xd03) => String::from("Cortex-A53"),
-            (0x41, 0xd05) => String::from("Cortex-A55"),
-            (0x41, 0xd07) => String::from("Cortex-A57"),
-            (0x41, 0xd08) => String::from("Cortex-A72"),
-            (0x41, 0xd0b) => String::from("Cortex-A76"),
-            (0x41, p) => format!("ARM part {p:#x}"),
-            (i, p) => format!("implementer {i:#x} part {p:#x}"),
-        };
-        let (gpu, disk) = if dev[0] as i64 == 0 {
-            (name(dev[1], dev[2]), name(dev[3], dev[4]))
-        } else {
-            (String::from("virtio-gpu"), String::from("virtio-blk"))
-        };
-        let iommu = if s1[1] != 0 {
-            format!("Arm SMMUv3, {} devices confined", s1[2])
-        } else {
-            String::from("none")
-        };
-        let rows = [
-            (
-                "KERNEL",
-                String::from("Metallium-OS 0.1 aarch64 microkernel"),
-            ),
-            (
-                "UPTIME",
-                format!("{}h {}m {:02}s", secs / 3600, secs / 60 % 60, secs % 60),
-            ),
-            ("CPU", format!("{}x {}", s0[4], cpu)),
-            (
-                "GPU",
-                format!("{} {}x{}", gpu, self.screen.0, self.screen.1),
-            ),
-            (
-                "RAM",
-                format!(
-                    "{} MiB / {} MiB",
-                    (s0[2] - s0[3]) * 4096 >> 20,
-                    s0[2] * 4096 >> 20
-                ),
-            ),
-            ("STORAGE", disk),
-            ("IOMMU", iommu),
-            (
-                "TASKS",
-                format!("{} running, {} driver restarts", s1[3], s1[4]),
-            ),
-        ];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            self.lines
-                .push((ACCENTS[3], format!("{k:<8}{v}"), i as u8 + 1));
+        for (i, (k, v)) in sysinfo::rows(self.screen).iter().enumerate() {
+            self.lines.push((ACCENTS[3], format!("{k:<8}{v}"), i as u8 + 1));
         }
     }
 

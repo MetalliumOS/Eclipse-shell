@@ -27,7 +27,7 @@ pub struct App {
 pub const APPS: &[App] = &[
     App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: Some("terminal") },
     App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome") },
-    App { name: "Settings", tile: TileSize::Medium, accent: 4, program: None },
+    App { name: "Settings", tile: TileSize::Medium, accent: 4, program: Some("settings") },
     App { name: "Files", tile: TileSize::Medium, accent: 6, program: None },
     App { name: "Network", tile: TileSize::Small, accent: 2, program: None },
     App { name: "Clock", tile: TileSize::Small, accent: 1, program: None },
