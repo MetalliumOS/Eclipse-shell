@@ -150,7 +150,7 @@ fn a_tile_with_a_program_asks_for_it_to_be_started() {
     tap(&mut s, x, y);
     assert_eq!(s.server.take_launches(), alloc::vec![String::from("welcome")]);
     // a tile without one says so
-    let (x, y) = tile_center(&mut s, 0);
+    let (x, y) = tile_center(&mut s, 2);
     tap(&mut s, x, y);
     assert!(s.server.take_launches().is_empty());
 }

@@ -10,7 +10,7 @@ It uses [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), which must 
 | `eclipse-server` | The compositor (forked from GlieseWM's): sessions, windows, buffers, the configure handshake, input routing, rendering |
 | `eclipse-os` | The compositor on Metallium-OS system calls, the screen task's loop, starting programs through the program manager |
 | `metallium-desktop-boot` | The desktop contract (`docs/DESKTOP-INTERFACE.md` in Metallium-OS) |
-| `os/` | Programs: `welcome`, a first page (a program with `permission = display`) |
+| `os/` | Programs: `welcome` (a first page) and `terminal` (a full-screen command page: `ls`, `cat`, `cd`, `mkdir`, `rm`, ...; `permission = display` + `files`) |
 
 **Pages.** A program with `permission = display` opens a window with `eclipse-client`; the shell makes it fill the screen. Windows stack; the top one is shown. Home key, the Super key or a swipe up from the bottom edge goes home (pages keep running); Back (Esc) asks the top page to close; a tile whose program already has a page brings it back. Dialogs open centred over their page.
 
