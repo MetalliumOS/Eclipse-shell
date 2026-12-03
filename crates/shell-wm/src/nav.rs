@@ -63,7 +63,8 @@ impl Nav {
         [Button::Back, Button::Home, Button::Recents].into_iter().find(|b| self.cell(*b).contains(x, y))
     }
 
-    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>) {
+    /// `keyboard`: the on-screen keyboard is up, and Back will hide it (the triangle points down meanwhile).
+    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, keyboard: bool) {
         c.fill(g(self.bar), BAR_BG);
         for b in [Button::Back, Button::Home, Button::Recents] {
             let cell = self.cell(b);
@@ -74,7 +75,11 @@ impl Nav {
             let r = (self.bar.h / 5).max(7);
             match b {
                 Button::Back => {
-                    let poly = [p(cx + r * 2 / 3, cy - r), p(cx + r * 2 / 3, cy + r), p(cx - r, cy)];
+                    let poly = if keyboard {
+                        [p(cx - r, cy - r * 2 / 3), p(cx + r, cy - r * 2 / 3), p(cx, cy + r)]
+                    } else {
+                        [p(cx + r * 2 / 3, cy - r), p(cx + r * 2 / 3, cy + r), p(cx - r, cy)]
+                    };
                     c.fill_poly(&poly, ICON, 255);
                 }
                 Button::Home => c.fill_disc(p(cx, cy), r * 9 / 10 * 16, ICON, 255),

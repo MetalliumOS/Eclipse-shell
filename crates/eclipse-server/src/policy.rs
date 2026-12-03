@@ -100,6 +100,10 @@ impl Ctl<'_> {
     pub fn pointer(&self) -> (i32, i32) {
         self.st.pointer
     }
+    /// Send a KEY event to a window as if a keyboard made it (the on-screen keyboard): `st` 0 up, 1 down, 2 repeat; `ch` the character (0: none).
+    pub fn send_key(&mut self, id: WinId, code: u16, st: u32, mods: u32, ch: u32) {
+        self.st.send_to(self.host, id, eclipse_proto::Event { kind: eclipse_proto::ev::KEY, a: code as u32, b: st, c: mods, d: ch, ..Default::default() });
+    }
     pub fn focused(&self) -> Option<WinId> {
         self.st.focus
     }

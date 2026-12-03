@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
-use eclipse_proto::ev;
+use eclipse_proto::{ev, want};
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::theme::{self, ACCENTS};
 use metallium_gfx::Canvas;
@@ -254,6 +254,10 @@ fn main(_c: &Ctx) -> u64 {
                         term.input.push(c);
                     }
                     redraw = true;
+                }
+                // a tap on the text area: ask for the on-screen keyboard
+                ev::POINTER_BUTTON if e.a == 1 && e.b == 1 => {
+                    let _ = conn.want(&mut t, num, want::TEXT_INPUT);
                 }
                 ev::CLOSE_REQUEST => {
                     conn.destroy(&mut t, num);

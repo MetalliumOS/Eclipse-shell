@@ -238,3 +238,77 @@ fn a_card_cross_closes_its_page() {
     let seen = a.pump(&mut s, RED);
     assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "{seen:?}");
 }
+
+fn kbd_area() -> Rect {
+    let h = osk::height(W, H);
+    Rect::new(0, H - 54 - h, W, h)
+}
+
+fn key_center(state: osk::State, k: osk::Key) -> (i32, i32) {
+    let (r, _) = osk::layout(kbd_area(), state).into_iter().find(|(_, key)| *key == k).expect("the key exists");
+    r.center()
+}
+
+#[test]
+fn a_page_asking_for_text_input_shows_the_keyboard_and_shrinks() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Terminal");
+    s.render();
+    let _ = a.pump(&mut s, RED);
+    a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
+    s.render();
+    let k = kbd_area();
+    assert_ne!(s.pixel(k.x + 2, k.y + 2), RED, "the keyboard is drawn over the page's old area");
+    assert_eq!(s.pixel(10, 10), RED, "the page is still above it");
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::CONFIGURE && e.b as i32 == k.y), "the page was resized to end above the keyboard: {seen:?}");
+}
+
+#[test]
+fn keys_of_the_keyboard_reach_the_page_as_key_events_with_their_character() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Terminal");
+    let _ = a.pump(&mut s, RED);
+    a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
+    s.render();
+    let _ = a.pump(&mut s, RED);
+    let (x, y) = key_center(osk::State::default(), osk::Key::Ch('q'));
+    tap(&mut s, x, y);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::KEY && e.b == 1 && e.d == 'q' as u32), "{seen:?}");
+    assert!(!seen.iter().any(|e| e.kind == ev::POINTER_BUTTON), "the page never sees the tap");
+    // shift is one-shot: the next letter is a capital, then back to lower case
+    let (x, y) = key_center(osk::State::default(), osk::Key::Shift);
+    tap(&mut s, x, y);
+    let up = osk::State { shift: true, symbols: false };
+    let (x, y) = key_center(up, osk::Key::Ch('A'));
+    tap(&mut s, x, y);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::KEY && e.b == 1 && e.d == 'A' as u32 && e.c & 1 != 0), "{seen:?}");
+    let (x, y) = key_center(osk::State::default(), osk::Key::Enter);
+    tap(&mut s, x, y);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::KEY && e.a == 28 && e.b == 1), "enter: {seen:?}");
+}
+
+#[test]
+fn back_hides_the_keyboard_first_and_the_triangle_points_down_meanwhile() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Terminal");
+    let _ = a.pump(&mut s, RED);
+    a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
+    s.render();
+    // a down triangle is widest at the top: a pixel at the left of the icon's top row is lit, which an arrow pointing left would not have
+    assert_eq!(s.pixel(BACK_X - 9, BAR_Y - 5), 0xE6E6E6, "the down triangle");
+    let _ = a.pump(&mut s, RED);
+    tap(&mut s, BACK_X, BAR_Y);
+    let seen = a.pump(&mut s, RED);
+    assert!(!seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "the first Back only hides the keyboard: {seen:?}");
+    s.render();
+    assert_eq!(s.pixel(BACK_X - 9, BAR_Y - 5), nav::BAR_BG, "the arrow points left again");
+    tap(&mut s, BACK_X, BAR_Y);
+    assert!(a.pump(&mut s, RED).iter().any(|e| e.kind == ev::CLOSE_REQUEST), "the second Back closes the page");
+}

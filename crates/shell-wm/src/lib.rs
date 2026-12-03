@@ -11,12 +11,13 @@ extern crate std;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use eclipse_proto::state;
+use eclipse_proto::{keymap::mods, state, want};
 use eclipse_server::{AgentRequest, Ctl, Policy, Rect, WinId};
 use metallium_gfx::Canvas;
 use nav::{Button, Nav};
 
 pub mod nav;
+pub mod osk;
 use metallium_input::Phase;
 use shell_core::{Action, Shell, APPS};
 
@@ -48,13 +49,19 @@ pub struct PagePolicy {
     recents: bool,
     /// The pages' titles, for the recents view (which is drawn without a `Ctl`).
     titles: Vec<(WinId, String)>,
+    /// The on-screen keyboard is up (a page asked for text input), its layer, and the key the pointer is on.
+    kbd: bool,
+    kbd_state: osk::State,
+    kbd_down: Option<osk::Key>,
+    /// When the held key last repeated (ms), for Backspace held down.
+    kbd_repeat: u64,
 }
 
 impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
         let nav = Nav::new(w, h);
         let u = nav.usable();
-        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new() }
+        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0 }
     }
 
     pub fn at_home(&self) -> bool {
@@ -69,6 +76,36 @@ impl PagePolicy {
         &self.pages
     }
 
+    /// Where pages go: above the navigation bar, and above the keyboard when it is up.
+    fn page_area(&self) -> Rect {
+        let u = self.nav.usable();
+        if self.kbd {
+            Rect::new(0, 0, u.w, u.h - osk::height(self.nav.bar.w, self.nav.bar.bottom()))
+        } else {
+            u
+        }
+    }
+
+    fn kbd_area(&self) -> Rect {
+        let h = osk::height(self.nav.bar.w, self.nav.bar.bottom());
+        Rect::new(0, self.nav.bar.y - h, self.nav.bar.w, h)
+    }
+
+    /// Show or hide the keyboard: the pages shrink to what is left of the screen (they are told, and draw again).
+    fn set_keyboard(&mut self, c: &mut Ctl<'_>, on: bool) {
+        if self.kbd == on {
+            return;
+        }
+        self.kbd = on;
+        self.kbd_down = None;
+        self.kbd_state = osk::State::default();
+        let area = self.page_area();
+        for p in self.pages.clone() {
+            c.place(p, area, 0, state::FULLSCREEN);
+        }
+        self.redraw(c);
+    }
+
     fn redraw(&self, c: &mut Ctl<'_>) {
         let s = c.screen();
         c.damage(s);
@@ -76,6 +113,9 @@ impl PagePolicy {
 
     /// Show `id` on top of everything: the other pages are hidden, it has the keyboard.
     fn show(&mut self, c: &mut Ctl<'_>, id: WinId) {
+        if self.pages.last() != Some(&id) {
+            self.set_keyboard(c, false);
+        }
         for p in self.pages.clone() {
             c.set_hidden(p, p != id);
         }
@@ -89,6 +129,7 @@ impl PagePolicy {
     }
 
     fn go_home(&mut self, c: &mut Ctl<'_>) {
+        self.set_keyboard(c, false);
         for p in self.pages.clone() {
             c.set_hidden(p, true);
         }
@@ -111,7 +152,9 @@ impl PagePolicy {
     }
 
     fn back(&mut self, c: &mut Ctl<'_>) {
-        if self.recents {
+        if self.kbd {
+            self.set_keyboard(c, false); // Back hides the keyboard first
+        } else if self.recents {
             self.go_home(c);
         } else if !self.home {
             if let Some(top) = self.pages.last().copied() {
@@ -121,6 +164,29 @@ impl PagePolicy {
             self.shell.flip(c.now_ms() as u32);
             self.redraw(c);
         }
+    }
+
+    /// A key of the on-screen keyboard went down or up. Shift and the layer key change the panel; the others reach the top page as KEY events, the character
+    /// with them (shift is one-shot, as on a phone).
+    fn kbd_press(&mut self, c: &mut Ctl<'_>, k: osk::Key, down: bool) {
+        let area = self.kbd_area();
+        match k {
+            osk::Key::Shift if down => self.kbd_state.shift = !self.kbd_state.shift,
+            osk::Key::Layer if down => {
+                self.kbd_state.symbols = !self.kbd_state.symbols;
+                self.kbd_state.shift = false;
+            }
+            _ => {
+                if let (Some(top), Some((code, m, ch))) = (self.pages.last().copied(), osk::event_for(k)) {
+                    let m = if matches!(k, osk::Key::Ch(_)) { m } else { 0 } & !mods::CAPS;
+                    c.send_key(top, code, if down { 1 } else { 0 }, m, if down { ch } else { 0 });
+                }
+                if down && matches!(k, osk::Key::Ch(_)) && self.kbd_state.shift {
+                    self.kbd_state.shift = false;
+                }
+            }
+        }
+        c.damage(area);
     }
 
     fn press(&mut self, c: &mut Ctl<'_>, b: Button) {
@@ -175,7 +241,7 @@ impl Policy for PagePolicy {
             c.focus(Some(id));
             return;
         }
-        c.place(id, self.nav.usable(), 0, state::FULLSCREEN);
+        c.place(id, self.page_area(), 0, state::FULLSCREEN);
         self.show(c, id);
         self.mark_running(c);
     }
@@ -191,6 +257,15 @@ impl Policy for PagePolicy {
             }
         }
         self.redraw(c);
+    }
+
+    fn wants(&mut self, c: &mut Ctl<'_>, id: WinId, what: u32) {
+        let top = self.pages.last() == Some(&id) && !self.home;
+        match what {
+            want::TEXT_INPUT if top => self.set_keyboard(c, true),
+            want::NO_TEXT_INPUT if top => self.set_keyboard(c, false),
+            _ => {}
+        }
     }
 
     fn title_changed(&mut self, c: &mut Ctl<'_>, _id: WinId) {
@@ -246,6 +321,25 @@ impl Policy for PagePolicy {
             }
             return true;
         }
+        if self.kbd && !self.home {
+            let area = self.kbd_area();
+            if down && area.contains(x, y) {
+                if let Some((_, k)) = osk::hit(area, self.kbd_state, x, y) {
+                    self.kbd_press(c, k, true);
+                    self.kbd_down = Some(k);
+                    self.kbd_repeat = c.now_ms() + 400;
+                }
+                c.damage(area);
+                return true;
+            }
+            if !down && self.kbd_down.is_some() {
+                if let Some(k) = self.kbd_down.take() {
+                    self.kbd_press(c, k, false);
+                }
+                c.damage(area);
+                return true;
+            }
+        }
         if self.recents {
             if down {
                 let titles = self.recent_pages();
@@ -296,6 +390,10 @@ impl Policy for PagePolicy {
     }
 
     fn tick(&mut self, c: &mut Ctl<'_>, now_ms: u64) {
+        if self.kbd_down == Some(osk::Key::Back) && now_ms >= self.kbd_repeat {
+            self.kbd_repeat = now_ms + 60;
+            self.kbd_press(c, osk::Key::Back, true); // a held Backspace repeats
+        }
         if self.home && self.shell.tick(now_ms as u32) {
             self.redraw(c);
         }
@@ -319,12 +417,17 @@ impl Policy for PagePolicy {
     }
 
     fn paint_overlay(&mut self, fb: &mut [u32], stride: i32, clip: Rect) {
-        if !clip.overlaps(&self.nav.bar) {
+        let kbd = self.kbd_area();
+        let show_kbd = self.kbd && !self.home;
+        if !clip.overlaps(&self.nav.bar) && !(show_kbd && clip.overlaps(&kbd)) {
             return;
         }
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
-        self.nav.draw(&mut canvas, self.pressed);
+        if show_kbd {
+            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, self.shell.metrics().text_scale);
+        }
+        self.nav.draw(&mut canvas, self.pressed, self.kbd);
     }
 
     fn take_agent_requests(&mut self) -> Vec<AgentRequest> {
