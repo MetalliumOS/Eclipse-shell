@@ -1,35 +1,40 @@
-//! The shell's state and drawing: a panorama of two pages (the start screen of tiles, the app list), swiped with a finger or dragged with a mouse.
-//! No system calls: the boot crate feeds it pointer events and the time, and presents the pixels. Host-tested.
+//! The shell's state and drawing: a panorama of two pages (the start screen of tiles, the app list), swiped with a finger or dragged with a mouse. The start screen and
+//! the list scroll down; every size comes from `eclipse_ui::metrics::Metrics`, so the same code lays out a phone, a tablet and a monitor.
+//! No system calls: the boot crate feeds it pointer events and the time, starts programs, and presents the pixels. Host-tested.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+use alloc::string::String;
 use alloc::vec::Vec;
+use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
-use eclipse_ui::theme::{self, ACCENTS, GUTTER, MARGIN, TILE_UNIT, TITLE_SCALE};
+use eclipse_ui::theme::{self, ACCENTS};
 use eclipse_ui::tile::{self, Cell, TileSize};
 use metallium_gfx::{Canvas, Rect};
 use metallium_input::{Fx, Gesture, Phase, Pointer, Recognizer};
 
-/// A program the shell can start (for now a fixed list: the program manager's list comes next).
+/// A tile: its name, size and colour, and the program it starts (a program manager id), if it has one yet.
 pub struct App {
     pub name: &'static str,
     pub tile: TileSize,
     pub accent: usize,
+    pub program: Option<&'static str>,
 }
 
 pub const APPS: &[App] = &[
-    App { name: "Terminal", tile: TileSize::Wide, accent: 0 },
-    App { name: "Files", tile: TileSize::Medium, accent: 3 },
-    App { name: "Settings", tile: TileSize::Medium, accent: 4 },
-    App { name: "Network", tile: TileSize::Small, accent: 6 },
-    App { name: "Clock", tile: TileSize::Small, accent: 1 },
-    App { name: "Store", tile: TileSize::Small, accent: 2 },
-    App { name: "Notes", tile: TileSize::Small, accent: 5 },
-    App { name: "Photos", tile: TileSize::Medium, accent: 7 },
-    App { name: "Music", tile: TileSize::Medium, accent: 2 },
+    App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: None },
+    App { name: "Counter", tile: TileSize::Medium, accent: 3, program: Some("counter") },
+    App { name: "Settings", tile: TileSize::Medium, accent: 4, program: None },
+    App { name: "Files", tile: TileSize::Medium, accent: 6, program: None },
+    App { name: "Network", tile: TileSize::Small, accent: 2, program: None },
+    App { name: "Clock", tile: TileSize::Small, accent: 1, program: None },
+    App { name: "Store", tile: TileSize::Medium, accent: 5, program: None },
+    App { name: "Notes", tile: TileSize::Small, accent: 7, program: None },
+    App { name: "Photos", tile: TileSize::Wide, accent: 2, program: None },
+    App { name: "Music", tile: TileSize::Medium, accent: 4, program: None },
 ];
 
 /// What a touch asked for.
@@ -38,52 +43,79 @@ pub enum Action {
     Launch(usize),
 }
 
-const ROW_H: i32 = 64;
-const LIST_TOP: i32 = 120;
+/// How long a status line stays (ms).
+const TOAST_MS: u32 = 3500;
 
 pub struct Shell {
-    w: i32,
-    h: i32,
+    m: Metrics,
+    /// The two pages side by side: horizontal, snapping to a page.
     pan: Scroller,
+    /// The start screen and the app list each scroll down.
+    start: Scroller,
     list: Scroller,
     rec: Recognizer,
-    /// Which axis the current drag took: decided by the first pan, so a diagonal flick does not move both.
+    /// Which way the current drag goes, decided by its first move: true = across (pages), false = down (scrolling). A diagonal flick does not move both.
     axis: Option<bool>,
     cells: Vec<Cell>,
-    rows: i32,
+    grid_rows: i32,
+    running: Vec<bool>,
+    toast: Option<(String, u32)>,
 }
 
 impl Shell {
     pub fn new(w: i32, h: i32) -> Shell {
-        let rows = ((h - LIST_TOP - MARGIN + GUTTER) / (TILE_UNIT + GUTTER)).clamp(2, 6) & !1; // an even count: mediums and wides sit flush
+        let m = Metrics::for_screen(w, h);
         let sizes: Vec<TileSize> = APPS.iter().map(|a| a.tile).collect();
         let mut cells = alloc::vec![Cell { col: 0, row: 0 }; sizes.len()];
-        tile::pack(rows, &sizes, &mut cells);
+        let grid_rows = tile::pack_rows(m.cols, &sizes, &mut cells);
+        let pitch = m.unit + m.gutter;
         Shell {
-            w,
-            h,
-            pan: Scroller::new(2 * w, w, w),
-            list: Scroller::new(LIST_TOP + APPS.len() as i32 * ROW_H + MARGIN, h, 0),
+            pan: Scroller::new(2 * m.w, m.w, m.w),
+            start: Scroller::new(m.top + grid_rows * pitch + m.bottom, m.h, 0),
+            list: Scroller::new(m.top + APPS.len() as i32 * m.row + m.bottom, m.h, 0),
             rec: Recognizer::new(),
             axis: None,
             cells,
-            rows,
+            grid_rows,
+            running: alloc::vec![false; APPS.len()],
+            toast: None,
+            m,
         }
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.m
     }
 
     /// 0 = the start screen, 1 = the app list (the one the panorama is nearest to).
     pub fn page(&self) -> usize {
-        (-self.pan.pos + 128 * self.w) as usize / (256 * self.w as usize)
+        (-self.pan.pos + 128 * self.m.w) as usize / (256 * self.m.w as usize)
     }
 
     pub fn animating(&self) -> bool {
-        self.pan.moving() || self.list.moving()
+        self.pan.moving() || self.start.moving() || self.list.moving() || self.toast.is_some()
     }
 
     /// Switch page with the keyboard (Tab).
     pub fn flip(&mut self, now: u32) {
         let v = if self.page() == 0 { -2500 } else { 2500 };
         self.pan.release(v, now);
+    }
+
+    /// The program a tile starts.
+    pub fn program(&self, i: usize) -> Option<&'static str> {
+        APPS[i].program
+    }
+
+    /// Say something at the bottom of the screen for a moment.
+    pub fn toast(&mut self, text: String, now: u32) {
+        self.toast = Some((text, now + TOAST_MS));
+    }
+
+    /// The boot crate reports what happened to a launch: the tile shows it runs, and the user is told either way.
+    pub fn launched(&mut self, i: usize, ok: bool, text: String, now: u32) {
+        self.running[i] = ok;
+        self.toast(text, now);
     }
 
     /// A pointer event. Returns an action if it was a tap on a tile or a list row.
@@ -93,10 +125,12 @@ impl Shell {
         }
         match self.rec.event(p)? {
             Gesture::Pan { dx, dy, .. } => {
-                let horizontal = *self.axis.get_or_insert(dx.abs() >= dy.abs());
-                if horizontal {
+                let across = *self.axis.get_or_insert(dx.abs() >= dy.abs());
+                if across {
                     self.pan.drag(dx.0, now);
-                } else if self.page() == 1 {
+                } else if self.page() == 0 {
+                    self.start.drag(dy.0, now);
+                } else {
                     self.list.drag(dy.0, now);
                 }
                 None
@@ -104,6 +138,7 @@ impl Shell {
             Gesture::PanEnd { vx, vy } => {
                 match self.axis.take() {
                     Some(true) => self.pan.release(vx, now),
+                    Some(false) if self.page() == 0 => self.start.release(vy, now),
                     Some(false) => self.list.release(vy, now),
                     None => {}
                 }
@@ -116,9 +151,12 @@ impl Shell {
 
     /// Advance the animations. Returns true while the screen changes.
     pub fn tick(&mut self, now: u32) -> bool {
-        let a = self.pan.tick(now);
-        let b = self.list.tick(now);
-        a || b
+        let moved = [self.pan.tick(now), self.start.tick(now), self.list.tick(now)].contains(&true);
+        let gone = matches!(&self.toast, Some((_, until)) if now >= *until);
+        if gone {
+            self.toast = None;
+        }
+        moved || gone
     }
 
     fn tap(&self, x: i32, y: i32) -> Option<Action> {
@@ -126,54 +164,73 @@ impl Shell {
         match self.page() {
             0 => (0..APPS.len()).find(|&i| self.tile_rect(i, ox).contains(x, y)).map(Action::Launch),
             _ => {
-                let row = (y - LIST_TOP - self.list.pixel()).div_euclid(ROW_H);
-                ((0..APPS.len() as i32).contains(&row) && y >= LIST_TOP && x >= self.w + ox + MARGIN).then_some(Action::Launch(row as usize))
+                let row = (y - self.m.top - self.list.pixel()).div_euclid(self.m.row);
+                let on_list = (0..APPS.len() as i32).contains(&row) && y >= self.m.top && x >= self.m.w + ox + self.m.margin;
+                on_list.then_some(Action::Launch(row as usize))
             }
         }
     }
 
     fn tile_rect(&self, i: usize, ox: i32) -> Rect {
-        let (x, y, w, h) = tile::rect(self.cells[i], APPS[i].tile, TILE_UNIT, GUTTER);
-        Rect::new(MARGIN + x + ox, LIST_TOP + y, w, h)
+        let m = &self.m;
+        let (x, y, w, h) = tile::rect(self.cells[i], APPS[i].tile, m.unit, m.gutter);
+        Rect::new(m.margin + x + ox, m.top + y + self.start.pixel(), w, h)
     }
 
     pub fn draw(&self, c: &mut Canvas) {
+        let m = &self.m;
         c.fill(c.bounds(), theme::BACKGROUND);
         let ox = self.pan.pixel();
         // the start screen
-        c.text(MARGIN + ox, 28, TITLE_SCALE, theme::FOREGROUND, 255, "start");
+        c.text(m.margin + ox, m.margin + self.start.pixel(), m.title_scale, theme::FOREGROUND, 255, "start");
         for (i, app) in APPS.iter().enumerate() {
             let r = self.tile_rect(i, ox);
-            if r.right() < 0 || r.x > self.w {
+            if r.right() < 0 || r.x > m.w || r.bottom() < 0 || r.y > m.h {
                 continue;
             }
             c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
-            c.text(r.x + 10, r.bottom() - 26, 1, theme::FOREGROUND, 255, app.name);
-        }
-        // the app list: a page to the right
-        let lx = self.w + ox;
-        if lx < self.w {
-            c.text(MARGIN + lx, 28, TITLE_SCALE, theme::FOREGROUND, 255, "apps");
-            let oy = self.list.pixel();
-            for (i, app) in APPS.iter().enumerate() {
-                let y = LIST_TOP + oy + i as i32 * ROW_H;
-                if y < LIST_TOP - ROW_H || y > self.h {
-                    continue;
-                }
-                let r = Rect::new(MARGIN + lx, y + 8, 44, 44);
-                c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
-                c.text(MARGIN + lx + 64, y + 22, 2, theme::FOREGROUND, 255, app.name);
+            let scale = if app.tile == TileSize::Small { 1 } else { m.text_scale };
+            let text_h = if scale == 1 { 13 } else { 9 * scale };
+            c.text(r.x + m.gutter + 2, r.bottom() - text_h - m.gutter - 2, scale, theme::FOREGROUND, 255, app.name);
+            if self.running[i] {
+                let d = (m.unit / 8).max(6);
+                c.fill(Rect::new(r.right() - d - m.gutter, r.y + m.gutter, d, d), theme::FOREGROUND); // a program of this tile is running
             }
         }
-        // the page dots
+        // the app list: a page to the right
+        let lx = m.w + ox;
+        if lx < m.w {
+            c.text(m.margin + lx, m.margin, m.title_scale, theme::FOREGROUND, 255, "apps");
+            let oy = self.list.pixel();
+            let icon = m.row - 16;
+            for (i, app) in APPS.iter().enumerate() {
+                let y = m.top + oy + i as i32 * m.row;
+                if y < m.top - m.row || y > m.h {
+                    continue;
+                }
+                c.fill(Rect::new(m.margin + lx, y + 8, icon, icon), ACCENTS[app.accent % ACCENTS.len()]);
+                let text_h = if m.text_scale == 1 { 13 } else { 9 * m.text_scale };
+                c.text(m.margin + lx + icon + m.margin / 2, y + (m.row - text_h) / 2, m.text_scale, theme::FOREGROUND, 255, app.name);
+            }
+        }
+        // the footer: a strip the tiles scroll under, with the page dots
+        c.fill(Rect::new(0, m.h - m.bottom, m.w, m.bottom), theme::BACKGROUND);
         for k in 0..2 {
             let on = k == self.page();
-            c.fill(Rect::new(self.w / 2 - 14 + k as i32 * 20, self.h - 18, 8, 8), if on { theme::FOREGROUND } else { 0x404040 });
+            let d = (m.bottom / 5).max(6);
+            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { theme::FOREGROUND } else { 0x404040 });
+        }
+        // the status line
+        if let Some((text, _)) = &self.toast {
+            let h = 13 + 2 * m.gutter + 8;
+            let r = Rect::new(0, m.h - m.bottom - h, m.w, h);
+            c.fill(r, 0x202020);
+            c.text(m.margin, r.y + (h - 13) / 2, 1, theme::FOREGROUND, 255, text);
         }
     }
 
-    pub fn rows(&self) -> i32 {
-        self.rows
+    pub fn grid_rows(&self) -> i32 {
+        self.grid_rows
     }
 }
 

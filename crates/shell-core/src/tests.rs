@@ -1,5 +1,7 @@
 use super::*;
 
+const SCREENS: &[(i32, i32)] = &[(360, 640), (720, 1280), (1080, 2340), (2340, 1080), (1024, 768), (1920, 1080)];
+
 fn swipe(s: &mut Shell, from: (i32, i32), to: (i32, i32), t0: u32) -> Option<Action> {
     s.pointer(&pointer(from.0, from.1, Phase::Down, t0), t0);
     let mut act = None;
@@ -8,6 +10,11 @@ fn swipe(s: &mut Shell, from: (i32, i32), to: (i32, i32), t0: u32) -> Option<Act
         act = s.pointer(&pointer(x, y, Phase::Move, t0 + k as u32 * 10), t0 + k as u32 * 10).or(act);
     }
     s.pointer(&pointer(to.0, to.1, Phase::Up, t0 + 110), t0 + 110).or(act)
+}
+
+fn tap(s: &mut Shell, x: i32, y: i32, t: u32) -> Option<Action> {
+    s.pointer(&pointer(x, y, Phase::Down, t), t);
+    s.pointer(&pointer(x, y, Phase::Up, t + 60), t + 60)
 }
 
 fn settle(s: &mut Shell, mut t: u32) -> u32 {
@@ -24,20 +31,70 @@ fn settle(s: &mut Shell, mut t: u32) -> u32 {
 fn it_starts_on_the_start_screen() {
     let s = Shell::new(1024, 768);
     assert_eq!(s.page(), 0);
-    assert!(s.rows() >= 2);
+    assert!(s.grid_rows() >= 2);
+}
+
+#[test]
+fn every_tile_lies_inside_the_screen_width_on_every_screen() {
+    for &(w, h) in SCREENS {
+        let s = Shell::new(w, h);
+        for i in 0..APPS.len() {
+            let r = s.tile_rect(i, 0);
+            assert!(r.x >= 0 && r.right() <= w, "{w}x{h}: tile {} spans {}..{}", APPS[i].name, r.x, r.right());
+        }
+    }
+}
+
+#[test]
+fn tiles_never_overlap_on_any_screen() {
+    for &(w, h) in SCREENS {
+        let s = Shell::new(w, h);
+        for i in 0..APPS.len() {
+            for j in i + 1..APPS.len() {
+                let (a, b) = (s.tile_rect(i, 0), s.tile_rect(j, 0));
+                assert!(!a.overlaps(&b), "{w}x{h}: {} and {} overlap", APPS[i].name, APPS[j].name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_phone_shows_a_wide_tile_across_the_screen_and_two_mediums_below_it() {
+    let s = Shell::new(360, 640);
+    let (t, a, b) = (s.tile_rect(0, 0), s.tile_rect(1, 0), s.tile_rect(2, 0));
+    assert_eq!(t.w, s.metrics().grid_w());
+    assert_eq!((a.y, b.y), (t.bottom() + s.metrics().gutter, t.bottom() + s.metrics().gutter));
+    assert!(a.x < b.x && a.right() <= b.x);
+}
+
+#[test]
+fn the_start_screen_scrolls_down_to_the_last_tile_on_a_phone() {
+    let mut s = Shell::new(360, 640);
+    let last = APPS.len() - 1;
+    assert!(s.tile_rect(last, 0).bottom() > 640, "this test needs a start screen taller than the phone");
+    let mut t = 0;
+    for _ in 0..6 {
+        swipe(&mut s, (180, 560), (180, 100), t);
+        t = settle(&mut s, t + 110);
+    }
+    assert_eq!(s.page(), 0);
+    let r = s.tile_rect(last, s.pan.pixel());
+    assert!(r.bottom() <= 640 && r.y >= 0, "the last tile is on the screen: {}..{}", r.y, r.bottom());
 }
 
 #[test]
 fn a_swipe_left_goes_to_the_app_list_and_back() {
-    let mut s = Shell::new(1024, 768);
-    swipe(&mut s, (800, 400), (200, 400), 0);
-    settle(&mut s, 110);
-    assert_eq!(s.page(), 1);
-    assert_eq!(s.pan.pixel(), -1024);
-    swipe(&mut s, (200, 400), (800, 400), 3000);
-    settle(&mut s, 3110);
-    assert_eq!(s.page(), 0);
-    assert_eq!(s.pan.pixel(), 0);
+    for &(w, h) in &[(1024, 768), (360, 640)] {
+        let mut s = Shell::new(w, h);
+        swipe(&mut s, (w * 4 / 5, h / 2), (w / 5, h / 2), 0);
+        settle(&mut s, 110);
+        assert_eq!(s.page(), 1, "{w}x{h}");
+        assert_eq!(s.pan.pixel(), -w);
+        swipe(&mut s, (w / 5, h / 2), (w * 4 / 5, h / 2), 3000);
+        settle(&mut s, 3110);
+        assert_eq!(s.page(), 0);
+        assert_eq!(s.pan.pixel(), 0);
+    }
 }
 
 #[test]
@@ -50,11 +107,12 @@ fn a_short_drag_stays_on_the_page() {
 
 #[test]
 fn tapping_a_tile_launches_it() {
-    let mut s = Shell::new(1024, 768);
-    let r = s.tile_rect(0, 0);
-    let (x, y) = (r.x + 10, r.y + 10);
-    s.pointer(&pointer(x, y, Phase::Down, 0), 0);
-    assert_eq!(s.pointer(&pointer(x, y, Phase::Up, 60), 60), Some(Action::Launch(0)));
+    for &(w, h) in SCREENS {
+        let mut s = Shell::new(w, h);
+        let r = s.tile_rect(1, 0);
+        assert_eq!(tap(&mut s, r.x + 10, r.y + 10, 0), Some(Action::Launch(1)), "{w}x{h}");
+        assert_eq!(s.program(1), Some("counter"));
+    }
 }
 
 #[test]
@@ -63,16 +121,29 @@ fn tapping_a_list_row_launches_it() {
     s.flip(0);
     settle(&mut s, 0);
     assert_eq!(s.page(), 1);
-    let (x, y) = (MARGIN + 100, LIST_TOP + ROW_H * 2 + 20);
-    s.pointer(&pointer(x, y, Phase::Down, 5000), 5000);
-    assert_eq!(s.pointer(&pointer(x, y, Phase::Up, 5050), 5050), Some(Action::Launch(2)));
+    let m = *s.metrics();
+    assert_eq!(tap(&mut s, m.margin + 100, m.top + m.row * 2 + m.row / 2, 5000), Some(Action::Launch(2)));
 }
 
 #[test]
-fn drawing_fits_the_canvas() {
-    let (w, h) = (1024, 768);
-    let mut px = alloc::vec![0u32; (w * h) as usize];
-    let s = Shell::new(w, h);
-    s.draw(&mut Canvas::new(&mut px, w, h, w));
-    assert!(px.iter().any(|&p| p == ACCENTS[0]), "the first tile is drawn in its accent");
+fn a_launch_marks_the_tile_and_shows_a_status_line_that_goes_away() {
+    let mut s = Shell::new(1024, 768);
+    s.launched(1, true, String::from("Counter started"), 1000);
+    assert!(s.running[1] && s.animating());
+    assert!(!s.tick(2000)); // still showing, nothing changed
+    assert!(s.tick(1000 + TOAST_MS)); // the line is taken down: a repaint
+    assert!(!s.animating());
+    s.launched(1, false, String::from("could not start"), 9000);
+    assert!(!s.running[1]);
+}
+
+#[test]
+fn drawing_fits_the_canvas_on_every_screen() {
+    for &(w, h) in SCREENS {
+        let mut px = alloc::vec![0u32; (w * h) as usize];
+        let mut s = Shell::new(w, h);
+        s.toast(String::from("hello"), 0);
+        s.draw(&mut Canvas::new(&mut px, w, h, w));
+        assert!(px.iter().any(|&p| p == ACCENTS[0]), "{w}x{h}: the first tile is drawn in its accent");
+    }
 }

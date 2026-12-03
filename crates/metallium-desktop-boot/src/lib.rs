@@ -5,6 +5,9 @@
 #![no_std]
 extern crate alloc;
 
+use alloc::format;
+use alloc::string::String;
+
 use metallium_driver_rt::proto::gpu::{GPU_FLUSH2, GPU_INFO};
 use metallium_driver_rt::proto::input::{ev, INPUT_POLL, KBD_POLL};
 use metallium_driver_rt::{call, mem_map, println, sleep, va};
@@ -15,8 +18,44 @@ use shell_core::{Action, Shell, APPS};
 /// `ev::FRONT` (this tty came to the front: repaint); defined here because older copies of the runtime lack it.
 const FRONT: u64 = 5;
 
-/// Take over the screen. `display` (the window protocol's endpoint), `manager` and `power` are not used yet: the shell has no windows of its own to give programs.
-pub fn metallium_desktop_run(_display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, _manager: u32, _power: u64) -> ! {
+// The program manager's control protocol (metallium-os docs/PROGRAMS.md): w0 = op | ability << 8, w1 and w2 = the program id (up to 16 bytes); the reply's w0 is a status.
+const OP_INSTALL: u64 = 1;
+const OP_START: u64 = 3;
+const E_NOAPP: u64 = 1;
+const E_STATE: u64 = 3; // already running
+
+fn ask(control: u64, op: u64, id: &str) -> u64 {
+    let mut b = [0u8; 16];
+    let n = id.len().min(16);
+    b[..n].copy_from_slice(&id.as_bytes()[..n]);
+    let (a, c) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
+    match call(control, [op, a, c]) {
+        (0, r) => r[0],
+        (e, _) => 1000 + (-e) as u64, // the call itself failed
+    }
+}
+
+/// Start program `id` through the program manager, installing it first if the manager does not know it (a program of the system image is installed by a link).
+/// Returns whether it runs now, and a line to show.
+fn launch(control: u64, name: &str, id: &str) -> (bool, String) {
+    if control == 0 {
+        return (false, format!("{name}: there is no program manager"));
+    }
+    let mut r = ask(control, OP_START, id);
+    if r == E_NOAPP && ask(control, OP_INSTALL, id) == 0 {
+        r = ask(control, OP_START, id);
+    }
+    match r {
+        0 => (true, format!("{name} started")),
+        E_STATE => (true, format!("{name} is already running")),
+        E_NOAPP => (false, format!("{name}: not installed")),
+        e => (false, format!("{name}: could not start (status {e})")),
+    }
+}
+
+/// Take over the screen. `control` is a send capability to the program manager (0 if there is none). `display` (the window protocol's endpoint), `manager` and `power` are
+/// not used yet: the shell has no windows of its own to give programs.
+pub fn metallium_desktop_run(_display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, _manager: u32, _power: u64, control: u64) -> ! {
     // This crate's copy of `metallium-driver-rt` has its own statics: like every boot service, the screen task lets the kernel choose mapping addresses.
     metallium_driver_rt::auto_maps();
     let (st, r) = call(gpu, [GPU_INFO, 0, 0]);
@@ -64,7 +103,12 @@ pub fn metallium_desktop_run(_display: u64, gpu: u64, input: u64, framebuffer: u
                     continue; // a hover: nothing to do yet
                 }
                 if let Some(Action::Launch(i)) = shell.pointer(&shell_core::pointer(px, py, phase, now), now) {
-                    println!("[eclipse-shell] launch {} (starting programs comes with the program manager)", APPS[i].name);
+                    let (ok, text) = match shell.program(i) {
+                        Some(id) => launch(control, APPS[i].name, id),
+                        None => (false, format!("{} is not available yet", APPS[i].name)),
+                    };
+                    println!("[eclipse-shell] launch {}: {text}", APPS[i].name);
+                    shell.launched(i, ok, text, now);
                 }
                 dirty = true;
             }
