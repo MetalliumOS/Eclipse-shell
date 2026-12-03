@@ -12,7 +12,9 @@ use eclipse_client::Connection;
 use eclipse_proto::{ev, want};
 use eclipse_ui::fonts::Fonts;
 use eclipse_ui::metrics::Metrics;
+use eclipse_ui::scroll::Tail;
 use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::widgets::{Outcome, TextField};
 use metallium_gfx::Canvas;
 use metallium_programs::fs::Fs;
 use metallium_programs::*;
@@ -23,8 +25,10 @@ mod logo;
 #[path = "../sysinfo.rs"]
 mod sysinfo;
 
-const KEY_ENTER: u32 = 28;
-const KEY_BACKSPACE: u32 = 14;
+const KEY_PAGE_UP: u32 = 104;
+const KEY_PAGE_DOWN: u32 = 109;
+/// A press that moved less than this (pixels) is a tap, not the start of a scroll.
+const SLOP: i32 = 12;
 const SCROLLBACK: usize = 300;
 const HELP: &str =
     "help  fetch  clear  echo TEXT  pwd  cd DIR  ls [DIR]  cat FILE  mkdir DIR  rm FILE  size";
@@ -34,8 +38,15 @@ struct Term {
     h: i32,
     /// Colour, text, and for the rows beside the `fetch` logo, which slice of it (1 is the top; 0: none).
     lines: Vec<(u32, String, u8)>,
-    input: String,
+    input: TextField,
     cwd: String,
+    /// The scrollback view: it follows the newest line until the user scrolls back.
+    tail: Tail,
+    /// Where the pointer went down, whether that became a scroll, and the last point (y, ms) and speed for the fling.
+    press: Option<(i32, i32)>,
+    scrolling: bool,
+    last: (i32, u32),
+    speed: i32,
     /// The whole screen (the page is the part above the navigation bar).
     screen: (i32, i32),
     /// The user's accent colour and device name (SETTING events).
@@ -152,7 +163,8 @@ impl Term {
         rows.extend(sysinfo::rows(self.screen));
         rows.truncate(8);
         for (i, (k, v)) in rows.iter().enumerate() {
-            self.lines.push((self.accent(), format!("{k:<8}{v}"), i as u8 + 1));
+            self.lines
+                .push((self.accent(), format!("{k:<8}{v}"), i as u8 + 1));
         }
     }
 
@@ -165,23 +177,44 @@ impl Term {
         (self.w - 2 * m.margin) / self.face().width("M").max(1)
     }
 
-    fn draw(&self, px: &mut [u32]) {
+    /// The text area: the face, the cell size, the columns, and the top and height of the view.
+    fn grid(
+        &self,
+    ) -> (
+        &'static metallium_gfx::typeface::Face,
+        i32,
+        i32,
+        usize,
+        i32,
+        i32,
+    ) {
         let m = Metrics::for_screen(self.w, self.h);
         let face = self.face();
         let (cw, ch) = (face.width("M").max(1), face.line_height() + 3);
-        let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), theme::BACKGROUND);
-        let top = m.top;
-        let rows = ((self.h - top - m.margin) / ch).max(1) as usize;
         let cols = self.cols().max(1) as usize;
-        // wrap the scrollback to the width, then show the newest rows above the input line
-        let side = 8 * ch;
-        let indent = side + cw;
-        let mut rows_text: Vec<(u32, String, u8)> = Vec::new();
+        (
+            face,
+            cw,
+            ch,
+            cols,
+            m.top,
+            (self.h - m.top - m.margin / 2).max(ch),
+        )
+    }
+
+    fn prompt(&self) -> String {
+        format!("{} > ", self.cwd)
+    }
+
+    /// Every row of the scrollback wrapped to the width, then the prompt's rows; and the index of the first prompt row.
+    fn rows(&self) -> (Vec<(u32, String, u8)>, usize) {
+        let (_, cw, ch, cols, _, _) = self.grid();
+        let indent = 8 * ch + cw;
+        let mut rows: Vec<(u32, String, u8)> = Vec::new();
         for (col, l, slice) in &self.lines {
             let chars: Vec<char> = l.chars().collect();
             if chars.is_empty() {
-                rows_text.push((*col, String::new(), 0));
+                rows.push((*col, String::new(), 0));
             }
             let width = if *slice > 0 {
                 cols.saturating_sub((indent / cw) as usize + 1).max(1)
@@ -189,24 +222,65 @@ impl Term {
                 cols
             };
             for part in chars.chunks(width) {
-                rows_text.push((*col, part.iter().collect(), *slice));
+                rows.push((*col, part.iter().collect(), *slice));
             }
         }
-        let prompt = format!("{} > {}_", self.cwd, self.input);
-        let pc: Vec<char> = prompt.chars().collect();
-        let pparts: Vec<String> = pc.chunks(cols).map(|p| p.iter().collect()).collect();
-        for p in &pparts {
-            rows_text.push((self.accent(), p.clone(), 0));
+        let first_prompt = rows.len();
+        let line: Vec<char> = format!("{}{}", self.prompt(), self.input.text())
+            .chars()
+            .collect();
+        if line.is_empty() {
+            rows.push((self.accent(), String::new(), 0));
         }
-        let start = rows_text.len().saturating_sub(rows);
-        // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
+        for part in line.chunks(cols) {
+            rows.push((self.accent(), part.iter().collect(), 0));
+        }
+        (rows, first_prompt)
+    }
+
+    /// Fit the scrolling to what there is now (call after the text, the size or the prompt changed).
+    fn sync(&mut self) {
+        let (_, _, ch, _, _, view) = self.grid();
+        let n = self.rows().0.len() as i32;
+        self.tail.resize(n * ch, view);
+    }
+
+    /// A tap at (x, y): the cursor goes where it landed on the prompt's rows, if it did.
+    fn tap(&mut self, x: i32, y: i32) {
+        let (_, cw, ch, cols, top, _) = self.grid();
+        let m = Metrics::for_screen(self.w, self.h);
+        let (_, first_prompt) = self.rows();
+        let row = (y - top - self.tail.offset()).div_euclid(ch);
+        if row < first_prompt as i32 {
+            return;
+        }
+        let col = ((x - m.margin + cw / 2).div_euclid(cw)).clamp(0, cols as i32);
+        let at =
+            (row - first_prompt as i32) * cols as i32 + col - self.prompt().chars().count() as i32;
+        self.input.set_cursor(at.max(0) as usize);
+    }
+
+    fn draw(&self, px: &mut [u32]) {
+        let m = Metrics::for_screen(self.w, self.h);
+        let (face, cw, ch, cols, top, view) = self.grid();
+        let mut c = Canvas::new(px, self.w, self.h, self.w);
+        c.fill(c.bounds(), theme::BACKGROUND);
+        let (rows, first_prompt) = self.rows();
+        let side = 8 * ch;
+        let indent = side + cw;
+        // the view: rows scroll inside it
+        c.set_clip(metallium_gfx::Rect::new(0, top, self.w, view));
         let mut art: Option<Vec<u32>> = None;
-        for (i, (col, t, slice)) in rows_text[start..].iter().enumerate() {
-            let y = top + i as i32 * ch;
+        for (i, (col, t, slice)) in rows.iter().enumerate() {
+            let y = top + self.tail.offset() + i as i32 * ch;
+            if y + ch < top || y > top + view {
+                continue;
+            }
             if *slice == 0 {
                 c.label(m.margin, y, face, *col, 255, t);
                 continue;
             }
+            // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
             let art = art.get_or_insert_with(|| {
                 let mut src = alloc::vec![0u32; logo::SIZE * logo::SIZE];
                 logo::draw(&mut src, logo::SIZE, 0, 0, 0x404040, 0xC0C0C0, 0xFFFFFF);
@@ -226,6 +300,14 @@ impl Term {
             );
             c.label(m.margin + indent, y, face, *col, 255, t);
         }
+        // the cursor, in the prompt's rows
+        let at = self.prompt().chars().count() + self.input.cursor();
+        let (row, col) = (first_prompt as i32 + (at / cols) as i32, (at % cols) as i32);
+        let y = top + self.tail.offset() + row * ch;
+        c.fill(
+            metallium_gfx::Rect::new(m.margin + col * cw, y + 1, 2, ch - 2),
+            self.accent(),
+        );
     }
 }
 
@@ -246,42 +328,93 @@ fn main(_c: &Ctx) -> u64 {
         w: sw as i32,
         h: sh as i32,
         lines: Vec::new(),
-        input: String::new(),
+        input: TextField::new(200),
         cwd: String::from("/"),
+        tail: Tail::new(),
+        press: None,
+        scrolling: false,
+        last: (0, 0),
+        speed: 0,
         screen: (sw as i32, sh as i32),
         accent: 0,
         device: String::from("metallium"),
     };
     term.say(
         theme::SUBTLE,
-        "eclipse terminal. type help for the commands; Esc closes this page.",
+        "eclipse terminal. type help for the commands; Esc closes this page. Drag to scroll back.",
     );
+    term.sync();
     let mut redraw = true;
     loop {
         while let Some(e) = conn.next_event(&mut t) {
+            let now = sysinfo::now_ms();
             match e.kind {
                 ev::CONFIGURE => {
                     term.w = e.a as i32;
                     term.h = e.b as i32;
+                    term.sync();
                     redraw = true;
                 }
                 ev::KEY if e.b != 0 => {
                     let (code, ch) = (e.a as u32, e.d as u32);
-                    if code == KEY_ENTER {
-                        let line = core::mem::take(&mut term.input);
-                        term.run(&line);
-                    } else if code == KEY_BACKSPACE {
-                        term.input.pop();
-                    } else if let Some(c) =
-                        char::from_u32(ch).filter(|c| !c.is_control() && ch != 0)
-                    {
-                        term.input.push(c);
+                    let (_, _, ch_px, _, _, view) = term.grid();
+                    match code {
+                        // PageUp / PageDown: a page of scrollback
+                        KEY_PAGE_UP => term.tail.jump(view - ch_px),
+                        KEY_PAGE_DOWN => term.tail.jump(-(view - ch_px)),
+                        _ => {
+                            match term.input.key(code, ch) {
+                                Outcome::Submit => {
+                                    let line = String::from(term.input.text());
+                                    term.input.set_text("");
+                                    term.run(&line);
+                                }
+                                Outcome::Changed | Outcome::Ignored => {}
+                            }
+                            term.tail.to_end(); // typing shows the prompt again
+                        }
                     }
+                    term.sync();
                     redraw = true;
                 }
-                // a tap on the text area: ask for the on-screen keyboard
                 ev::POINTER_BUTTON if e.a == 1 && e.b == 1 => {
-                    let _ = conn.want(&mut t, num, want::TEXT_INPUT);
+                    term.press = Some((e.c as i32, e.d as i32));
+                    term.scrolling = false;
+                    term.last = (e.d as i32, now);
+                    term.speed = 0;
+                }
+                ev::POINTER_MOTION => {
+                    if let Some((px, py)) = term.press {
+                        let (x, y) = (e.a as i32, e.b as i32);
+                        if !term.scrolling && ((y - py).abs() > SLOP || (x - px).abs() > SLOP) {
+                            term.scrolling = true;
+                        }
+                        if term.scrolling {
+                            let dt = now.saturating_sub(term.last.1).max(1) as i32;
+                            term.speed = (y - term.last.0) * 1000 / dt;
+                            term.tail.drag(y - term.last.0, now);
+                            term.last = (y, now);
+                            redraw = true;
+                        }
+                    }
+                }
+                ev::POINTER_BUTTON if e.a == 1 && e.b == 0 => {
+                    if let Some((x, y)) = term.press.take() {
+                        if term.scrolling {
+                            term.tail.release(term.speed, now);
+                        } else {
+                            // a tap: the on-screen keyboard, and the cursor where the tap landed
+                            let _ = conn.want(&mut t, num, want::TEXT_INPUT);
+                            term.tap(x, y);
+                        }
+                        redraw = true;
+                    }
+                }
+                // the wheel: three rows a click (positive clicks show earlier lines)
+                ev::POINTER_WHEEL => {
+                    let (_, _, ch_px, _, _, _) = term.grid();
+                    term.tail.jump(e.a as i32 * 3 * ch_px);
+                    redraw = true;
                 }
                 ev::SETTING => {
                     if e.a == eclipse_proto::setting::ACCENT {
@@ -299,14 +432,15 @@ fn main(_c: &Ctx) -> u64 {
                 _ => {}
             }
         }
-        if redraw {
+        let moving = term.tail.tick(sysinfo::now_ms());
+        if redraw || moving {
             if let Some(px) = conn.back_buffer(&mut t, num) {
                 term.draw(px);
                 let _ = conn.commit(&mut t, num, None, false);
                 redraw = false;
             }
         }
-        conn.wait(&mut t, 0);
+        conn.wait(&mut t, if term.tail.scroll.moving() { 16 } else { 0 });
     }
 }
 

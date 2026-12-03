@@ -11,7 +11,11 @@ pub const NAME_MAX: usize = eclipse_proto::setting::NAME_MAX;
 pub const DEFAULT_NAME: &str = "metallium";
 
 pub fn load_name() -> String {
-    fs::read_to_string(NAME).ok().map(|s| s.trim().chars().take(NAME_MAX).collect::<String>()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_NAME.to_string())
+    fs::read_to_string(NAME)
+        .ok()
+        .map(|s| s.trim().chars().take(NAME_MAX).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_NAME.to_string())
 }
 
 pub fn save_name(name: &str) -> bool {
@@ -29,7 +33,11 @@ fn save(path: &str, data: &[u8]) -> bool {
 }
 
 pub fn load_accent() -> usize {
-    fs::read_to_string(ACCENT).ok().and_then(|s| s.trim().parse::<usize>().ok()).filter(|i| *i < ACCENTS.len()).unwrap_or(0)
+    fs::read_to_string(ACCENT)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|i| *i < ACCENTS.len())
+        .unwrap_or(0)
 }
 
 pub fn save_accent(i: usize) -> bool {

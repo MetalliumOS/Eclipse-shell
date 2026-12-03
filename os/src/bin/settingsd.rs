@@ -21,6 +21,9 @@ program!("settingsd", |_c| {
     let accent = store::load_accent();
     let name = store::load_name();
     let ok = conn.set_accent(&mut t, accent as u32).is_ok() && conn.set_name(&mut t, &name).is_ok();
-    println!("[settingsd] accent {accent}, name {name}: {}", if ok { "applied" } else { "refused" });
+    println!(
+        "[settingsd] accent {accent}, name {name}: {}",
+        if ok { "applied" } else { "refused" }
+    );
     0
 });

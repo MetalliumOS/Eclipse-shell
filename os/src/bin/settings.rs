@@ -70,13 +70,26 @@ impl Page {
         let mut swatches = [Rect::new(0, 0, 0, 0); 8];
         for (i, s) in swatches.iter_mut().enumerate() {
             let (col, row) = (i as i32 % per_row, i as i32 / per_row);
-            *s = Rect::new(m.margin + col * (size + m.gutter), y + row * (size + m.gutter), size, size);
+            *s = Rect::new(
+                m.margin + col * (size + m.gutter),
+                y + row * (size + m.gutter),
+                size,
+                size,
+            );
         }
         y += (8 + per_row - 1) / per_row * (size + m.gutter) + m.margin - m.gutter;
         let about_y = y;
         let row_h = f.body.line_height() + f.small.line_height() + 14;
         let content = about_y + f.small.line_height() + 6 + 8 * row_h + m.margin;
-        Layout { m, f, field, swatches, about_y, row_h, content }
+        Layout {
+            m,
+            f,
+            field,
+            swatches,
+            about_y,
+            row_h,
+            content,
+        }
     }
 
     fn fit_scroll(&mut self) {
@@ -95,19 +108,36 @@ impl Page {
         };
         heading(&mut c, l.m.margin, "Device name");
         let field = Rect::new(l.field.x, l.field.y + oy, l.field.w, l.field.h);
-        self.name.draw(&mut c, field, l.f.body, accent, store::DEFAULT_NAME);
+        self.name
+            .draw(&mut c, field, l.f.body, accent, store::DEFAULT_NAME);
         if let Some(ok) = self.saved {
             let s = if ok { "Saved" } else { "Could not save" };
-            c.label_right(self.w - l.m.margin, l.field.bottom() + 4 + oy, l.f.small, if ok { ACCENTS[1] } else { 0xFF5555 }, 255, s);
+            c.label_right(
+                self.w - l.m.margin,
+                l.field.bottom() + 4 + oy,
+                l.f.small,
+                if ok { ACCENTS[1] } else { 0xFF5555 },
+                255,
+                s,
+            );
         }
-        heading(&mut c, l.swatches[0].y - l.f.small.line_height() - 6, "Accent colour");
+        heading(
+            &mut c,
+            l.swatches[0].y - l.f.small.line_height() - 6,
+            "Accent colour",
+        );
         for (i, s) in l.swatches.iter().enumerate() {
             let r = Rect::new(s.x, s.y + oy, s.w, s.h);
             c.fill(r, ACCENTS[i]);
             if i == self.accent {
                 // the chosen swatch: a white frame
                 let t = 3;
-                for b in [Rect::new(r.x, r.y, r.w, t), Rect::new(r.x, r.bottom() - t, r.w, t), Rect::new(r.x, r.y, t, r.h), Rect::new(r.right() - t, r.y, t, r.h)] {
+                for b in [
+                    Rect::new(r.x, r.y, r.w, t),
+                    Rect::new(r.x, r.bottom() - t, r.w, t),
+                    Rect::new(r.x, r.y, t, r.h),
+                    Rect::new(r.right() - t, r.y, t, r.h),
+                ] {
                     c.fill(b, theme::FOREGROUND);
                 }
             }
@@ -116,7 +146,14 @@ impl Page {
         let mut y = l.about_y + l.f.small.line_height() + 6;
         for (k, v) in sysinfo::rows(self.screen) {
             c.label(l.m.margin, y + oy, l.f.small, theme::SUBTLE, 255, k);
-            c.label(l.m.margin, y + l.f.small.line_height() + 2 + oy, l.f.body, theme::FOREGROUND, 255, &v);
+            c.label(
+                l.m.margin,
+                y + l.f.small.line_height() + 2 + oy,
+                l.f.body,
+                theme::FOREGROUND,
+                255,
+                &v,
+            );
             y += l.row_h;
         }
     }
@@ -174,7 +211,9 @@ fn main(_c: &Ctx) -> u64 {
         return 1;
     };
     let (sw, sh) = conn.screen(&mut t);
-    let Ok(num) = conn.create(&mut t, sw, sh, None) else { return 2 };
+    let Ok(num) = conn.create(&mut t, sw, sh, None) else {
+        return 2;
+    };
     let _ = conn.set_title(&mut t, num, "Settings");
     let mut page = Page {
         w: sw as i32,
@@ -216,7 +255,7 @@ fn main(_c: &Ctx) -> u64 {
                         if page.scrolling {
                             let dt = (e.time as u32).saturating_sub(page.last.1).max(1) as i32;
                             page.speed = (y - page.last.0) * 1000 / dt;
-                            page.scroll.drag((y - page.last.0) * 256, e.time as u32);
+                            page.scroll.drag((y - page.last.0) * 256, sysinfo::now_ms());
                             page.last = (y, e.time as u32);
                             redraw = true;
                         }
@@ -225,7 +264,7 @@ fn main(_c: &Ctx) -> u64 {
                 ev::POINTER_BUTTON if e.a == 1 && e.b == 0 => {
                     if let Some((x, y)) = page.press.take() {
                         if page.scrolling {
-                            page.scroll.release(page.speed, e.time as u32);
+                            page.scroll.release(page.speed, sysinfo::now_ms());
                         } else {
                             let (keyboard, picked, left_field) = page.tap(x, y);
                             if left_field {
@@ -238,25 +277,35 @@ fn main(_c: &Ctx) -> u64 {
                             if let Some(i) = picked {
                                 let _ = conn.set_accent(&mut t, i as u32); // everyone follows
                             }
-                            let _ = conn.want(&mut t, num, if keyboard { want::TEXT_INPUT } else { want::NO_TEXT_INPUT });
+                            let _ = conn.want(
+                                &mut t,
+                                num,
+                                if keyboard {
+                                    want::TEXT_INPUT
+                                } else {
+                                    want::NO_TEXT_INPUT
+                                },
+                            );
                         }
                         redraw = true;
                     }
                 }
-                ev::KEY if e.b != 0 && page.name.focused => match page.name.key(e.a as u32, e.d as u32) {
-                    Outcome::Submit => {
-                        if let Some(n) = page.commit_name() {
-                            let _ = conn.set_name(&mut t, &n);
+                ev::KEY if e.b != 0 && page.name.focused => {
+                    match page.name.key(e.a as u32, e.d as u32) {
+                        Outcome::Submit => {
+                            if let Some(n) = page.commit_name() {
+                                let _ = conn.set_name(&mut t, &n);
+                            }
+                            let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
+                            redraw = true;
                         }
-                        let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
-                        redraw = true;
+                        Outcome::Changed => {
+                            page.saved = None;
+                            redraw = true;
+                        }
+                        Outcome::Ignored => {}
                     }
-                    Outcome::Changed => {
-                        page.saved = None;
-                        redraw = true;
-                    }
-                    Outcome::Ignored => {}
-                },
+                }
                 // the shell hid the keyboard (Back, Home, another page): the field is done
                 ev::TEXT_INPUT_END => {
                     if let Some(n) = page.commit_name() {

@@ -5,7 +5,13 @@ use alloc::vec::Vec;
 use metallium_programs::*;
 
 fn name(a: u64, b: u64) -> String {
-    let bytes: Vec<u8> = a.to_le_bytes().iter().chain(b.to_le_bytes().iter()).copied().take_while(|&c| c != 0).collect();
+    let bytes: Vec<u8> = a
+        .to_le_bytes()
+        .iter()
+        .chain(b.to_le_bytes().iter())
+        .copied()
+        .take_while(|&c| c != 0)
+        .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -34,16 +40,37 @@ pub fn rows(screen: (i32, i32)) -> Vec<(&'static str, String)> {
     let sys = |page: u64| svc(SYSINFO, page, 0, 0, 0, 0);
     let (s0, s1, dev) = (sys(0), sys(1), sys(19));
     let secs = ticks() / s0[5].max(1);
-    let (gpu, disk) = if dev[0] as i64 == 0 { (name(dev[1], dev[2]), name(dev[3], dev[4])) } else { ("virtio-gpu".to_string(), "virtio-blk".to_string()) };
-    let iommu = if s1[1] != 0 { format!("Arm SMMUv3, {} devices confined", s1[2]) } else { "none".to_string() };
+    let (gpu, disk) = if dev[0] as i64 == 0 {
+        (name(dev[1], dev[2]), name(dev[3], dev[4]))
+    } else {
+        ("virtio-gpu".to_string(), "virtio-blk".to_string())
+    };
+    let iommu = if s1[1] != 0 {
+        format!("Arm SMMUv3, {} devices confined", s1[2])
+    } else {
+        "none".to_string()
+    };
     alloc::vec![
         ("KERNEL", "Metallium-OS 0.1 aarch64 microkernel".to_string()),
-        ("UPTIME", format!("{}h {}m {:02}s", secs / 3600, secs / 60 % 60, secs % 60)),
+        (
+            "UPTIME",
+            format!("{}h {}m {:02}s", secs / 3600, secs / 60 % 60, secs % 60)
+        ),
         ("CPU", format!("{}x {}", s0[4], cpu_name(s0[1]))),
         ("GPU", format!("{} {}x{}", gpu, screen.0, screen.1)),
-        ("RAM", format!("{} MiB / {} MiB", (s0[2] - s0[3]) * 4096 >> 20, s0[2] * 4096 >> 20)),
+        (
+            "RAM",
+            format!(
+                "{} MiB / {} MiB",
+                (s0[2] - s0[3]) * 4096 >> 20,
+                s0[2] * 4096 >> 20
+            )
+        ),
         ("STORAGE", disk),
         ("IOMMU", iommu),
-        ("TASKS", format!("{} running, {} driver restarts", s1[3], s1[4])),
+        (
+            "TASKS",
+            format!("{} running, {} driver restarts", s1[3], s1[4])
+        ),
     ]
 }
