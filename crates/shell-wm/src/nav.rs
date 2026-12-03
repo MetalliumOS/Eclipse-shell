@@ -116,15 +116,15 @@ pub fn cards(area: Rect, n: usize) -> Vec<Card> {
 }
 
 /// Draw the recents view: the running pages, newest first, as cards.
-pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], scale: i32) {
+pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], f: &eclipse_ui::fonts::Fonts) {
     c.fill(g(area), theme::BACKGROUND);
     if titles.is_empty() {
-        c.text(area.w / 24 + 12, (area.w / 24).max(12), scale, theme::SUBTLE, 255, "No pages are running.");
+        c.label(area.w / 24 + 12, (area.w / 24).max(12), f.body, theme::SUBTLE, 255, "No pages are running.");
         return;
     }
     for (i, (card, t)) in cards(area, titles.len()).iter().zip(titles).enumerate() {
         c.fill(g(card.card), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
-        c.text(card.card.x + 10, card.card.bottom() - 9 * scale - 10, scale, theme::FOREGROUND, 255, t);
+        c.label(card.card.x + 12, card.card.bottom() - f.body.line_height() - 8, f.body, theme::FOREGROUND, 255, t);
         let x = card.close;
         let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, x.w / 5);
         for (a, b) in [((cx - r, cy - r), (cx + r, cy + r)), ((cx - r, cy + r), (cx + r, cy - r))] {

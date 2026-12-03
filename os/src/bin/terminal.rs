@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
 use eclipse_proto::{ev, want};
+use eclipse_ui::fonts::Fonts;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::theme::{self, ACCENTS};
 use metallium_gfx::Canvas;
@@ -22,7 +23,8 @@ mod logo;
 const KEY_ENTER: u32 = 28;
 const KEY_BACKSPACE: u32 = 14;
 const SCROLLBACK: usize = 300;
-const HELP: &str = "help  fetch  clear  echo TEXT  pwd  cd DIR  ls [DIR]  cat FILE  mkdir DIR  rm FILE  size";
+const HELP: &str =
+    "help  fetch  clear  echo TEXT  pwd  cd DIR  ls [DIR]  cat FILE  mkdir DIR  rm FILE  size";
 
 struct Term {
     w: i32,
@@ -37,7 +39,11 @@ struct Term {
 
 /// Turn `p` (absolute or relative to `cwd`) into a clean absolute path.
 fn resolve(cwd: &str, p: &str) -> String {
-    let full = if p.starts_with('/') { String::from(p) } else { format!("{cwd}/{p}") };
+    let full = if p.starts_with('/') {
+        String::from(p)
+    } else {
+        format!("{cwd}/{p}")
+    };
     let mut parts: Vec<&str> = Vec::new();
     for c in full.split('/') {
         match c {
@@ -60,8 +66,8 @@ impl Term {
         self.lines.drain(..extra);
     }
 
-    fn scale(&self) -> i32 {
-        Metrics::for_screen(self.w, self.h).text_scale.max(2)
+    fn face(&self) -> &'static metallium_gfx::typeface::Face {
+        Fonts::for_metrics(&Metrics::for_screen(self.w, self.h)).mono
     }
 
     fn run(&mut self, line: &str) {
@@ -117,7 +123,13 @@ impl Term {
                 None => self.say(ERR, &format!("{cmd} NAME")),
                 Some(a) => {
                     let p = resolve(&self.cwd, a);
-                    let r = Fs::open().and_then(|fs| if cmd == "mkdir" { fs.mkdir(&p) } else { fs.unlink(&p) });
+                    let r = Fs::open().and_then(|fs| {
+                        if cmd == "mkdir" {
+                            fs.mkdir(&p)
+                        } else {
+                            fs.unlink(&p)
+                        }
+                    });
                     if let Err(e) = r {
                         self.say(ERR, &format!("{cmd} failed (error {e})"));
                     }
@@ -131,7 +143,13 @@ impl Term {
     fn fetch(&mut self) {
         let sys = |page: u64| svc(SYSINFO, page, 0, 0, 0, 0);
         let name = |a: u64, b: u64| {
-            let bytes: Vec<u8> = a.to_le_bytes().iter().chain(b.to_le_bytes().iter()).copied().take_while(|&c| c != 0).collect();
+            let bytes: Vec<u8> = a
+                .to_le_bytes()
+                .iter()
+                .chain(b.to_le_bytes().iter())
+                .copied()
+                .take_while(|&c| c != 0)
+                .collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
         let (s0, s1, dev) = (sys(0), sys(1), sys(19));
@@ -148,32 +166,60 @@ impl Term {
             (0x41, p) => format!("ARM part {p:#x}"),
             (i, p) => format!("implementer {i:#x} part {p:#x}"),
         };
-        let (gpu, disk) = if dev[0] as i64 == 0 { (name(dev[1], dev[2]), name(dev[3], dev[4])) } else { (String::from("virtio-gpu"), String::from("virtio-blk")) };
-        let iommu = if s1[1] != 0 { format!("Arm SMMUv3, {} devices confined", s1[2]) } else { String::from("none") };
+        let (gpu, disk) = if dev[0] as i64 == 0 {
+            (name(dev[1], dev[2]), name(dev[3], dev[4]))
+        } else {
+            (String::from("virtio-gpu"), String::from("virtio-blk"))
+        };
+        let iommu = if s1[1] != 0 {
+            format!("Arm SMMUv3, {} devices confined", s1[2])
+        } else {
+            String::from("none")
+        };
         let rows = [
-            ("KERNEL", String::from("Metallium-OS 0.1 aarch64 microkernel")),
-            ("UPTIME", format!("{}h {}m {:02}s", secs / 3600, secs / 60 % 60, secs % 60)),
+            (
+                "KERNEL",
+                String::from("Metallium-OS 0.1 aarch64 microkernel"),
+            ),
+            (
+                "UPTIME",
+                format!("{}h {}m {:02}s", secs / 3600, secs / 60 % 60, secs % 60),
+            ),
             ("CPU", format!("{}x {}", s0[4], cpu)),
-            ("GPU", format!("{} {}x{}", gpu, self.screen.0, self.screen.1)),
-            ("RAM", format!("{} MiB / {} MiB", (s0[2] - s0[3]) * 4096 >> 20, s0[2] * 4096 >> 20)),
+            (
+                "GPU",
+                format!("{} {}x{}", gpu, self.screen.0, self.screen.1),
+            ),
+            (
+                "RAM",
+                format!(
+                    "{} MiB / {} MiB",
+                    (s0[2] - s0[3]) * 4096 >> 20,
+                    s0[2] * 4096 >> 20
+                ),
+            ),
             ("STORAGE", disk),
             ("IOMMU", iommu),
-            ("TASKS", format!("{} running, {} driver restarts", s1[3], s1[4])),
+            (
+                "TASKS",
+                format!("{} running, {} driver restarts", s1[3], s1[4]),
+            ),
         ];
         for (i, (k, v)) in rows.iter().enumerate() {
-            self.lines.push((ACCENTS[3], format!("{k:<8}{v}"), i as u8 + 1));
+            self.lines
+                .push((ACCENTS[3], format!("{k:<8}{v}"), i as u8 + 1));
         }
     }
 
     fn cols(&self) -> i32 {
         let m = Metrics::for_screen(self.w, self.h);
-        (self.w - 2 * m.margin) / (6 * self.scale())
+        (self.w - 2 * m.margin) / self.face().width("M").max(1)
     }
 
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
-        let s = self.scale();
-        let (cw, ch) = (6 * s, 10 * s);
+        let face = self.face();
+        let (cw, ch) = (face.width("M").max(1), face.line_height() + 3);
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), theme::BACKGROUND);
         let top = m.top;
@@ -188,7 +234,11 @@ impl Term {
             if chars.is_empty() {
                 rows_text.push((*col, String::new(), 0));
             }
-            let width = if *slice > 0 { cols.saturating_sub((indent / cw) as usize + 1).max(1) } else { cols };
+            let width = if *slice > 0 {
+                cols.saturating_sub((indent / cw) as usize + 1).max(1)
+            } else {
+                cols
+            };
             for part in chars.chunks(width) {
                 rows_text.push((*col, part.iter().collect(), *slice));
             }
@@ -205,18 +255,27 @@ impl Term {
         for (i, (col, t, slice)) in rows_text[start..].iter().enumerate() {
             let y = top + i as i32 * ch;
             if *slice == 0 {
-                c.text(m.margin, y, s, *col, 255, t);
+                c.label(m.margin, y, face, *col, 255, t);
                 continue;
             }
             let art = art.get_or_insert_with(|| {
                 let mut src = alloc::vec![0u32; logo::SIZE * logo::SIZE];
                 logo::draw(&mut src, logo::SIZE, 0, 0, 0x404040, 0xC0C0C0, 0xFFFFFF);
                 let n = side as usize;
-                (0..n * n).map(|k| src[(k / n * logo::SIZE / n) * logo::SIZE + (k % n * logo::SIZE / n)]).collect()
+                (0..n * n)
+                    .map(|k| src[(k / n * logo::SIZE / n) * logo::SIZE + (k % n * logo::SIZE / n)])
+                    .collect()
             });
             let from = (*slice as i32 - 1) * ch;
-            c.blit(&art[(from * side) as usize..((from + ch) * side) as usize], side, ch, side, m.margin, y);
-            c.text(m.margin + indent, y, s, *col, 255, t);
+            c.blit(
+                &art[(from * side) as usize..((from + ch) * side) as usize],
+                side,
+                ch,
+                side,
+                m.margin,
+                y,
+            );
+            c.label(m.margin + indent, y, face, *col, 255, t);
         }
     }
 }
@@ -230,10 +289,22 @@ fn main(_c: &Ctx) -> u64 {
         return 1;
     };
     let (sw, sh) = conn.screen(&mut t);
-    let Ok(num) = conn.create(&mut t, sw, sh, None) else { return 2 };
+    let Ok(num) = conn.create(&mut t, sw, sh, None) else {
+        return 2;
+    };
     let _ = conn.set_title(&mut t, num, "Terminal");
-    let mut term = Term { w: sw as i32, h: sh as i32, lines: Vec::new(), input: String::new(), cwd: String::from("/"), screen: (sw as i32, sh as i32) };
-    term.say(theme::SUBTLE, "eclipse terminal. type help for the commands; Esc closes this page.");
+    let mut term = Term {
+        w: sw as i32,
+        h: sh as i32,
+        lines: Vec::new(),
+        input: String::new(),
+        cwd: String::from("/"),
+        screen: (sw as i32, sh as i32),
+    };
+    term.say(
+        theme::SUBTLE,
+        "eclipse terminal. type help for the commands; Esc closes this page.",
+    );
     let mut redraw = true;
     loop {
         while let Some(e) = conn.next_event(&mut t) {
@@ -250,7 +321,9 @@ fn main(_c: &Ctx) -> u64 {
                         term.run(&line);
                     } else if code == KEY_BACKSPACE {
                         term.input.pop();
-                    } else if let Some(c) = char::from_u32(ch).filter(|c| !c.is_control() && ch != 0) {
+                    } else if let Some(c) =
+                        char::from_u32(ch).filter(|c| !c.is_control() && ch != 0)
+                    {
                         term.input.push(c);
                     }
                     redraw = true;

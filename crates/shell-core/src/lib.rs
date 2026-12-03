@@ -203,6 +203,7 @@ impl Shell {
 
     pub fn draw(&self, c: &mut Canvas) {
         let m = &self.m;
+        let f = eclipse_ui::fonts::Fonts::for_metrics(m);
         c.fill(c.bounds(), theme::BACKGROUND);
         let ox = self.pan.pixel();
         // the start screen
@@ -212,9 +213,8 @@ impl Shell {
                 continue;
             }
             c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
-            let scale = if app.tile == TileSize::Small { 1 } else { m.text_scale };
-            let text_h = if scale == 1 { 13 } else { 9 * scale };
-            c.text(r.x + m.gutter + 2, r.bottom() - text_h - m.gutter - 2, scale, theme::FOREGROUND, 255, app.name);
+            let face = if app.tile == TileSize::Small { f.small } else { f.body };
+            c.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face, theme::FOREGROUND, 255, app.name);
         }
         // the app list: a page to the right
         let lx = m.w + ox;
@@ -227,8 +227,7 @@ impl Shell {
                     continue;
                 }
                 c.fill(Rect::new(m.margin + lx, y + 8, icon, icon), ACCENTS[app.accent % ACCENTS.len()]);
-                let text_h = if m.text_scale == 1 { 13 } else { 9 * m.text_scale };
-                c.text(m.margin + lx + icon + m.margin / 2, y + (m.row - text_h) / 2, m.text_scale, theme::FOREGROUND, 255, app.name);
+                eclipse_ui::fonts::text_at(c, m.margin + lx + icon + m.margin / 2, y + m.row / 2, f.title, theme::FOREGROUND, app.name);
             }
         }
         // the footer: a strip the tiles scroll under, with the page dots
@@ -240,10 +239,10 @@ impl Shell {
         }
         // the status line
         if let Some((text, _)) = &self.toast {
-            let h = 13 + 2 * m.gutter + 8;
+            let h = f.body.line_height() + 2 * m.gutter + 8;
             let r = Rect::new(0, m.h - m.bottom - h, m.w, h);
             c.fill(r, 0x202020);
-            c.text(m.margin, r.y + (h - 13) / 2, 1, theme::FOREGROUND, 255, text);
+            eclipse_ui::fonts::text_at(c, m.margin, r.y + h / 2, f.body, theme::FOREGROUND, text);
         }
     }
 

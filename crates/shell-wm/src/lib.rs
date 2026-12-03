@@ -409,7 +409,7 @@ impl Policy for PagePolicy {
         if self.recents {
             let titles: Vec<String> = self.recent_pages().iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
             let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
-            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, m.text_scale);
+            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, &eclipse_ui::fonts::Fonts::for_metrics(m));
         } else {
             self.shell.draw(&mut canvas);
         }
@@ -425,7 +425,7 @@ impl Policy for PagePolicy {
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
         if show_kbd {
-            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, self.shell.metrics().text_scale);
+            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()));
         }
         self.nav.draw(&mut canvas, self.pressed, self.kbd);
     }

@@ -27,7 +27,15 @@ fn plot(fb: &mut [u32], width: usize, ox: usize, oy: usize, x: i32, y: i32, colo
 }
 
 /// Bresenham.
-fn line(fb: &mut [u32], width: usize, ox: usize, oy: usize, a: (i32, i32), b: (i32, i32), color: u32) {
+fn line(
+    fb: &mut [u32],
+    width: usize,
+    ox: usize,
+    oy: usize,
+    a: (i32, i32),
+    b: (i32, i32),
+    color: u32,
+) {
     let (mut x, mut y) = a;
     let (dx, dy) = ((b.0 - x).abs(), -(b.1 - y).abs());
     let (sx, sy) = (if x < b.0 { 1 } else { -1 }, if y < b.1 { 1 } else { -1 });
@@ -50,9 +58,23 @@ fn line(fb: &mut [u32], width: usize, ox: usize, oy: usize, a: (i32, i32), b: (i
 }
 
 /// A square outline centred on the middle of the logo, `half` pixels from the centre to each edge.
-fn square(fb: &mut [u32], width: usize, ox: usize, oy: usize, cx: i32, cy: i32, half: i32, color: u32) {
+fn square(
+    fb: &mut [u32],
+    width: usize,
+    ox: usize,
+    oy: usize,
+    cx: i32,
+    cy: i32,
+    half: i32,
+    color: u32,
+) {
     let (l, r, t, b) = (cx - half, cx + half, cy - half, cy + half);
-    for (p, q) in [((l, t), (r, t)), ((r, t), (r, b)), ((r, b), (l, b)), ((l, b), (l, t))] {
+    for (p, q) in [
+        ((l, t), (r, t)),
+        ((r, t), (r, b)),
+        ((r, b), (l, b)),
+        ((l, b), (l, t)),
+    ] {
         line(fb, width, ox, oy, p, q, color);
     }
 }
@@ -66,7 +88,16 @@ fn turn(p: (i32, i32), n: u32) -> (i32, i32) {
     p
 }
 
-fn seg(fb: &mut [u32], width: usize, ox: usize, oy: usize, a: (i32, i32), b: (i32, i32), n: u32, color: u32) {
+fn seg(
+    fb: &mut [u32],
+    width: usize,
+    ox: usize,
+    oy: usize,
+    a: (i32, i32),
+    b: (i32, i32),
+    n: u32,
+    color: u32,
+) {
     line(fb, width, ox, oy, turn(a, n), turn(b, n), color);
 }
 
@@ -78,12 +109,33 @@ pub fn draw(fb: &mut [u32], width: usize, ox: usize, oy: usize, grid: u32, rim: 
     square(fb, width, ox, oy, C, C, DIE, land);
     square(fb, width, ox, oy, C, C, CORE, land);
     for (sx, sy) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] {
-        line(fb, width, ox, oy, (C + sx * HALF, C + sy * HALF), (C + sx * DIE, C + sy * DIE), grid);
-        line(fb, width, ox, oy, (C + sx * DIE, C + sy * DIE), (C + sx * CORE, C + sy * CORE), grid);
+        line(
+            fb,
+            width,
+            ox,
+            oy,
+            (C + sx * HALF, C + sy * HALF),
+            (C + sx * DIE, C + sy * DIE),
+            grid,
+        );
+        line(
+            fb,
+            width,
+            ox,
+            oy,
+            (C + sx * DIE, C + sy * DIE),
+            (C + sx * CORE, C + sy * CORE),
+            grid,
+        );
     }
     // pin 1: a small diamond in the top-left corner of the package
     let (px, py) = (C - HALF + 5, C - HALF + 5);
-    for (a, b) in [((px - 2, py), (px, py - 2)), ((px, py - 2), (px + 2, py)), ((px + 2, py), (px, py + 2)), ((px, py + 2), (px - 2, py))] {
+    for (a, b) in [
+        ((px - 2, py), (px, py - 2)),
+        ((px, py - 2), (px + 2, py)),
+        ((px + 2, py), (px, py + 2)),
+        ((px, py + 2), (px - 2, py)),
+    ] {
         line(fb, width, ox, oy, a, b, land);
     }
     for side in 0..4 {
@@ -100,7 +152,10 @@ pub fn draw(fb: &mut [u32], width: usize, ox: usize, oy: usize, grid: u32, rim: 
             seg(fb, width, ox, oy, (bend, y), (end, t), side, grid);
             seg(fb, width, ox, oy, (end, t), (PAD_X + 2, t), side, grid);
             // the pad: a small square
-            let (a, b) = (turn((PAD_X - 2, t - 2), side), turn((PAD_X + 2, t + 2), side));
+            let (a, b) = (
+                turn((PAD_X - 2, t - 2), side),
+                turn((PAD_X + 2, t + 2), side),
+            );
             square(fb, width, ox, oy, (a.0 + b.0) / 2, (a.1 + b.1) / 2, 2, land);
         }
     }

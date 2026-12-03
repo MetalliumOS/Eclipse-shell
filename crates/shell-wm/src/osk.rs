@@ -125,27 +125,23 @@ fn p(x: i32, y: i32) -> (i32, i32) {
     (x * 16, y * 16)
 }
 
-pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, scale: i32) {
+pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts) {
     c.fill(g(area), PANEL);
     for (r, k) in layout(area, st) {
         let special = matches!(k, Key::Shift | Key::Back | Key::Enter | Key::Layer);
         let colour = if Some(k) == down || (k == Key::Shift && st.shift) { KEY_DOWN } else if special { KEY_SPECIAL } else { KEY };
         c.fill(g(r), colour); // flat squares, as tiles are
         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
-        let label = |c: &mut Canvas, s: &str, sc: i32| {
-            let w = metallium_gfx::text_width(s, sc);
-            let th = if sc == 1 { 13 } else { 9 * sc };
-            c.text(cx - w / 2, cy - th / 2, sc, INK, 255, s);
-        };
+        let label = |c: &mut Canvas, s: &str, face: &metallium_gfx::typeface::Face| eclipse_ui::fonts::text_centered(c, g(r), face, INK, s);
         let arm = r.h / 5;
         match k {
             Key::Ch(ch) => {
                 let mut b = [0u8; 4];
-                label(c, ch.encode_utf8(&mut b), scale.max(2));
+                label(c, ch.encode_utf8(&mut b), f.title);
             }
             Key::Space => {}
-            Key::Layer => label(c, if st.symbols { "abc" } else { "123" }, scale),
-            Key::Enter => label(c, "enter", scale),
+            Key::Layer => label(c, if st.symbols { "abc" } else { "123" }, f.body),
+            Key::Enter => label(c, "enter", f.body),
             Key::Back => {
                 // a left arrow
                 c.line(p(cx - arm, cy), p(cx + arm, cy), 3 * 16, INK, 255);

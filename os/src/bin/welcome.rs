@@ -8,6 +8,7 @@ use alloc::format;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
 use eclipse_proto::ev;
+use eclipse_ui::fonts::{self, Fonts};
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::theme::{self, ACCENTS};
 use metallium_gfx::{Canvas, Rect};
@@ -23,21 +24,55 @@ impl Page {
     fn button(&self) -> Rect {
         let m = Metrics::for_screen(self.w, self.h);
         let h = (m.unit * 3 / 4).max(60);
-        Rect::new(m.margin, m.top + 2 * (m.unit + m.gutter), self.w - 2 * m.margin, h)
+        Rect::new(
+            m.margin,
+            m.top + 2 * (m.unit + m.gutter),
+            self.w - 2 * m.margin,
+            h,
+        )
     }
 
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), theme::BACKGROUND);
-        let s = m.text_scale;
-        let line = 9 * s + 8;
-        c.text(m.margin, m.top, s, theme::SUBTLE, 255, "This page belongs to a program.");
-        c.text(m.margin, m.top + line, s, theme::SUBTLE, 255, "Swipe up from the bottom edge to go home.");
-        c.text(m.margin, m.top + 2 * line, s, theme::SUBTLE, 255, &format!("Screen {}x{}", self.w, self.h));
+        let f = Fonts::for_metrics(&m);
+        let line = f.body.line_height() + 8;
+        let y = m.top;
+        c.label(
+            m.margin,
+            y,
+            f.body,
+            theme::SUBTLE,
+            255,
+            "This page belongs to a program.",
+        );
+        c.label(
+            m.margin,
+            y + line,
+            f.body,
+            theme::SUBTLE,
+            255,
+            "Swipe up from the bottom edge to go home.",
+        );
+        c.label(
+            m.margin,
+            y + 2 * line,
+            f.body,
+            theme::SUBTLE,
+            255,
+            &format!("Screen {}x{}", self.w, self.h),
+        );
         let b = self.button();
         c.fill(b, ACCENTS[3]);
-        c.text(b.x + m.margin / 2, b.y + (b.h - 9 * s) / 2, s, theme::FOREGROUND, 255, &format!("Tap me: {}", self.taps));
+        fonts::text_at(
+            &mut c,
+            b.x + m.margin / 2,
+            b.y + b.h / 2,
+            f.body,
+            theme::FOREGROUND,
+            &format!("Tap me: {}", self.taps),
+        );
     }
 }
 
@@ -48,9 +83,15 @@ fn main(_c: &Ctx) -> u64 {
         return 1;
     };
     let (sw, sh) = conn.screen(&mut t);
-    let Ok(num) = conn.create(&mut t, sw, sh, None) else { return 2 };
+    let Ok(num) = conn.create(&mut t, sw, sh, None) else {
+        return 2;
+    };
     let _ = conn.set_title(&mut t, num, "Welcome");
-    let mut page = Page { w: sw as i32, h: sh as i32, taps: 0 };
+    let mut page = Page {
+        w: sw as i32,
+        h: sh as i32,
+        taps: 0,
+    };
     loop {
         let mut redraw = false;
         while let Some(e) = conn.next_event(&mut t) {
