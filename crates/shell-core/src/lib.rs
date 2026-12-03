@@ -26,7 +26,7 @@ pub struct App {
 
 pub const APPS: &[App] = &[
     App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: None },
-    App { name: "Counter", tile: TileSize::Medium, accent: 3, program: Some("counter") },
+    App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome") },
     App { name: "Settings", tile: TileSize::Medium, accent: 4, program: None },
     App { name: "Files", tile: TileSize::Medium, accent: 6, program: None },
     App { name: "Network", tile: TileSize::Small, accent: 2, program: None },
@@ -36,6 +36,11 @@ pub const APPS: &[App] = &[
     App { name: "Photos", tile: TileSize::Wide, accent: 2, program: None },
     App { name: "Music", tile: TileSize::Medium, accent: 4, program: None },
 ];
+
+/// The accent index of tile `i`.
+pub fn accent(i: usize) -> usize {
+    APPS[i].accent
+}
 
 /// What a touch asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +110,25 @@ impl Shell {
     /// The program a tile starts.
     pub fn program(&self, i: usize) -> Option<&'static str> {
         APPS[i].program
+    }
+
+    /// The tile that starts program `id`, or the tile named `name`.
+    pub fn tile_of_program(id: &str) -> Option<usize> {
+        APPS.iter().position(|a| a.program == Some(id))
+    }
+    pub fn tile_named(name: &str) -> Option<usize> {
+        APPS.iter().position(|a| a.name == name)
+    }
+
+    /// Where the middle of tile `i` is on the screen now.
+    pub fn tile_center(&self, i: usize) -> (i32, i32) {
+        let r = self.tile_rect(i, self.pan.pixel());
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    /// A tile shows that its program has a page (or has not any more).
+    pub fn set_running(&mut self, i: usize, on: bool) {
+        self.running[i] = on;
     }
 
     /// Say something at the bottom of the screen for a moment.

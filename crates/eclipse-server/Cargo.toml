@@ -1,0 +1,27 @@
+[package]
+name = "eclipse-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The shell's compositor (forked from GlieseWM's): sessions, windows, double buffers, the configure handshake, input routing, rendering; behind a Host trait"
+
+[features]
+# an in-memory host with real protocol clients, for tests
+sim = ["dep:eclipse-client", "std"]
+std = []
+
+[dependencies]
+eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
+# the 5x9 bitmap font (the error bar)
+metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client", optional = true }
+
+[dev-dependencies]
+eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client" }
+
+[[test]]
+name = "sim"
+required-features = ["sim"]
+
+[lints]
+workspace = true

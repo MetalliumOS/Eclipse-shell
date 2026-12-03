@@ -1,0 +1,21 @@
+[package]
+name = "shell-wm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The shell's window policy: every program is a full-screen page; the start screen is home; Home and Back; the page stack"
+
+[dependencies]
+shell-core = { path = "../shell-core" }
+eclipse-server = { path = "../eclipse-server" }
+eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
+metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+
+[dev-dependencies]
+eclipse-server = { path = "../eclipse-server", features = ["sim"] }
+eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
+eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client" }
+
+[lints]
+workspace = true

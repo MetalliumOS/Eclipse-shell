@@ -1,0 +1,24 @@
+# eclipse-shell's programs as Metallium-OS programs (`.map` packages). Its own workspace: `no_std` position-independent programs for aarch64-unknown-none-softfloat,
+# built by metallium-os's Makefile (`make run-window DESKTOP=<this repository>`), not by `cargo test --workspace`.
+[package]
+name = "eclipse-programs"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[workspace]
+
+[dependencies]
+# the OS Makefile points these at its own copies
+metallium-programs = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+eclipse-app = { path = "../../eclipse-ui/crates/eclipse-app" }
+eclipse-client = { path = "../../eclipse-ui/crates/eclipse-client" }
+eclipse-proto = { path = "../../eclipse-ui/crates/eclipse-proto" }
+eclipse-ui = { path = "../../eclipse-ui/crates/eclipse-ui" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

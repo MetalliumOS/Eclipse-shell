@@ -6,11 +6,9 @@ license.workspace = true
 description = "eclipse-shell's side of the Metallium-OS desktop contract (metallium-os docs/DESKTOP-INTERFACE.md): metallium_desktop_run"
 
 [dependencies]
-shell-core = { path = "../shell-core" }
-eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
+shell-wm = { path = "../shell-wm" }
+eclipse-os = { path = "../eclipse-os" }
 metallium-driver-rt = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
-metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
-metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
 
 [lints]
 workspace = true

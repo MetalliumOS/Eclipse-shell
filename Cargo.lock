@@ -3,6 +3,35 @@
 version = 4
 
 [[package]]
+name = "eclipse-client"
+version = "0.1.0"
+dependencies = [
+ "eclipse-proto",
+]
+
+[[package]]
+name = "eclipse-os"
+version = "0.1.0"
+dependencies = [
+ "eclipse-proto",
+ "eclipse-server",
+ "metallium-driver-rt",
+]
+
+[[package]]
+name = "eclipse-proto"
+version = "0.1.0"
+
+[[package]]
+name = "eclipse-server"
+version = "0.1.0"
+dependencies = [
+ "eclipse-client",
+ "eclipse-proto",
+ "metallium-gfx",
+]
+
+[[package]]
 name = "eclipse-ui"
 version = "0.1.0"
 dependencies = [
@@ -14,11 +43,9 @@ dependencies = [
 name = "metallium-desktop-boot"
 version = "0.1.0"
 dependencies = [
- "eclipse-ui",
+ "eclipse-os",
  "metallium-driver-rt",
- "metallium-gfx",
- "metallium-input",
- "shell-core",
+ "shell-wm",
 ]
 
 [[package]]
@@ -43,4 +70,17 @@ dependencies = [
  "eclipse-ui",
  "metallium-gfx",
  "metallium-input",
+]
+
+[[package]]
+name = "shell-wm"
+version = "0.1.0"
+dependencies = [
+ "eclipse-client",
+ "eclipse-proto",
+ "eclipse-server",
+ "eclipse-ui",
+ "metallium-gfx",
+ "metallium-input",
+ "shell-core",
 ]

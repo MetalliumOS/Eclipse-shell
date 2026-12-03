@@ -1,18 +1,24 @@
 # eclipse-shell
 
-The Metro-style desktop shell for [Metallium-OS](https://github.com/anthonydarkoonx/metallium-os): a start screen of tiles and an app list, swiped with a finger or dragged with a mouse (Tab flips pages for testing).
+The Metro-style desktop shell for [Metallium-OS](https://github.com/anthonydarkoonx/metallium-os): a start screen of tiles and an app list, swiped with a finger or dragged with a mouse (Tab flips pages for testing); the screen scales from phones to monitors.
 It uses [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), which must sit next to this repository (`../eclipse-ui`).
 
 | Crate | What it is |
 |---|---|
-| `shell-core` | The shell's state and drawing: panorama of two pages, tiles, gestures, taps. No system calls; host-tested |
-| `metallium-desktop-boot` | The desktop contract (`docs/DESKTOP-INTERFACE.md` in Metallium-OS): maps the framebuffer, reads input, presents |
+| `shell-core` | The start screen and app list: panorama of two pages, tiles, gestures, taps. No system calls; host-tested |
+| `shell-wm` | The page policy: every program is a full-screen page; the start screen is home; the page stack. Tested on the compositor's simulator |
+| `eclipse-server` | The compositor (forked from GlieseWM's): sessions, windows, buffers, the configure handshake, input routing, rendering |
+| `eclipse-os` | The compositor on Metallium-OS system calls, the screen task's loop, starting programs through the program manager |
+| `metallium-desktop-boot` | The desktop contract (`docs/DESKTOP-INTERFACE.md` in Metallium-OS) |
+| `os/` | Programs: `welcome`, a first page (a program with `permission = display`) |
+
+**Pages.** A program with `permission = display` opens a window with `eclipse-client`; the shell makes it fill the screen. Windows stack; the top one is shown. Home key, the Super key or a swipe up from the bottom edge goes home (pages keep running); Back (Esc) asks the top page to close; a tile whose program already has a page brings it back. Dialogs open centred over their page.
 
 ```sh
 cargo test
 cd ../metallium-os && make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
 ```
 
-Not done yet: starting programs from tiles (needs the program manager), app windows as full-screen pages, live tiles, app bar, action centre.
+Not done yet: a task switcher, page transitions, live tiles, app bar, action centre, dual-screen pages, tiles for the other programs.
 
 License: Apache-2.0 OR MIT.

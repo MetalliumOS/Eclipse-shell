@@ -111,7 +111,7 @@ fn tapping_a_tile_launches_it() {
         let mut s = Shell::new(w, h);
         let r = s.tile_rect(1, 0);
         assert_eq!(tap(&mut s, r.x + 10, r.y + 10, 0), Some(Action::Launch(1)), "{w}x{h}");
-        assert_eq!(s.program(1), Some("counter"));
+        assert_eq!(s.program(1), Some("welcome"));
     }
 }
 
@@ -128,7 +128,7 @@ fn tapping_a_list_row_launches_it() {
 #[test]
 fn a_launch_marks_the_tile_and_shows_a_status_line_that_goes_away() {
     let mut s = Shell::new(1024, 768);
-    s.launched(1, true, String::from("Counter started"), 1000);
+    s.launched(1, true, String::from("Welcome started"), 1000);
     assert!(s.running[1] && s.animating());
     assert!(!s.tick(2000)); // still showing, nothing changed
     assert!(s.tick(1000 + TOAST_MS)); // the line is taken down: a repaint
