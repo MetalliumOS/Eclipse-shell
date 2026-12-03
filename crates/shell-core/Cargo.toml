@@ -1,0 +1,14 @@
+[package]
+name = "shell-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The shell's state: the start screen and app list as pages, tiles, gestures. No system calls: host-tested"
+
+[dependencies]
+eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
+metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+
+[lints]
+workspace = true

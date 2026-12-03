@@ -1,0 +1,16 @@
+[package]
+name = "metallium-desktop-boot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "eclipse-shell's side of the Metallium-OS desktop contract (metallium-os docs/DESKTOP-INTERFACE.md): metallium_desktop_run"
+
+[dependencies]
+shell-core = { path = "../shell-core" }
+eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
+metallium-driver-rt = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+
+[lints]
+workspace = true
