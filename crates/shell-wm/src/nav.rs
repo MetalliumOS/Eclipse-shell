@@ -1,0 +1,134 @@
+//! The navigation bar (Back triangle, Home dot, Recents square) and the recents view.
+use alloc::vec::Vec;
+use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_server::Rect;
+use metallium_gfx::{Canvas, Rect as G};
+
+fn g(r: Rect) -> G {
+    G::new(r.x, r.y, r.w, r.h)
+}
+
+fn inflate(r: Rect, d: i32) -> Rect {
+    Rect::new(r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d)
+}
+
+/// A point in sixteenths of a pixel, which is what the canvas's polygon, line and disc take.
+fn p(x: i32, y: i32) -> (i32, i32) {
+    (x * 16, y * 16)
+}
+
+pub const BAR_BG: u32 = 0x000000;
+const ICON: u32 = 0xE6E6E6;
+const PRESSED: u32 = 0x3A3A3A;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Back,
+    Home,
+    Recents,
+}
+
+/// The bar's height for a screen `h` pixels tall: big enough for a thumb, small enough to leave the screen to the page.
+pub fn bar_height(h: i32) -> i32 {
+    (h / 14).clamp(40, 96)
+}
+
+pub struct Nav {
+    pub bar: Rect,
+}
+
+impl Nav {
+    pub fn new(w: i32, h: i32) -> Nav {
+        let b = bar_height(h);
+        Nav { bar: Rect::new(0, h - b, w, b) }
+    }
+
+    /// The rectangle pages and the start screen use: everything above the bar.
+    pub fn usable(&self) -> Rect {
+        Rect::new(0, 0, self.bar.w, self.bar.y)
+    }
+
+    fn cell(&self, b: Button) -> Rect {
+        let spread = (self.bar.w / 3).min(self.bar.h * 4);
+        let cx = match b {
+            Button::Back => self.bar.w / 2 - spread,
+            Button::Home => self.bar.w / 2,
+            Button::Recents => self.bar.w / 2 + spread,
+        };
+        let w = spread.min(self.bar.h * 2);
+        Rect::new(cx - w / 2, self.bar.y, w, self.bar.h)
+    }
+
+    pub fn hit(&self, x: i32, y: i32) -> Option<Button> {
+        [Button::Back, Button::Home, Button::Recents].into_iter().find(|b| self.cell(*b).contains(x, y))
+    }
+
+    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, recents_open: bool) {
+        c.fill(g(self.bar), BAR_BG);
+        for b in [Button::Back, Button::Home, Button::Recents] {
+            let cell = self.cell(b);
+            if pressed == Some(b) {
+                c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, PRESSED, 255);
+            }
+            let (cx, cy) = (cell.x + cell.w / 2, cell.y + cell.h / 2);
+            let r = (self.bar.h / 5).max(7);
+            match b {
+                Button::Back => {
+                    let poly = [p(cx + r * 2 / 3, cy - r), p(cx + r * 2 / 3, cy + r), p(cx - r, cy)];
+                    c.fill_poly(&poly, ICON, 255);
+                }
+                Button::Home => c.fill_disc(p(cx, cy), r * 9 / 10 * 16, ICON, 255),
+                Button::Recents => {
+                    let sq = Rect::new(cx - r, cy - r, 2 * r, 2 * r);
+                    c.fill_round(g(sq), r / 4, ICON, 255);
+                    let t = (r / 4).max(2);
+                    if !recents_open {
+                        c.fill_round(g(inflate(sq, -t)), (r / 4 - t).max(0), BAR_BG, 255);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One card of the recents view.
+pub struct Card {
+    pub card: Rect,
+    pub close: Rect,
+}
+
+/// Lay out `n` cards in the area `area`: a grid, two columns on a tall screen and three on a wide one, each card 4:3.
+pub fn cards(area: Rect, n: usize) -> Vec<Card> {
+    let cols = if area.w > area.h { 3 } else { 2 } as i32;
+    let margin = (area.w / 24).max(12);
+    let top = (area.h / 8).max(48);
+    let w = (area.w - margin * (cols + 1)) / cols;
+    let h = w * 3 / 4;
+    (0..n as i32)
+        .map(|i| {
+            let (col, row) = (i % cols, i / cols);
+            let card = Rect::new(area.x + margin + col * (w + margin), area.y + top + row * (h + margin), w, h);
+            let s = (h / 5).max(28);
+            Card { card, close: Rect::new(card.right() - s, card.y, s, s) }
+        })
+        .collect()
+}
+
+/// Draw the recents view: the running pages, newest first, as cards.
+pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], scale: i32) {
+    c.fill(g(area), theme::BACKGROUND);
+    c.text(area.w / 24 + 12, (area.h / 8 - 9 * scale * 2) / 2, scale * 2, theme::FOREGROUND, 255, "recent");
+    if titles.is_empty() {
+        c.text(area.w / 24 + 12, area.h / 8 + 12, scale, theme::SUBTLE, 255, "No pages are running.");
+        return;
+    }
+    for (i, (card, t)) in cards(area, titles.len()).iter().zip(titles).enumerate() {
+        c.fill(g(card.card), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
+        c.text(card.card.x + 10, card.card.bottom() - 9 * scale - 10, scale, theme::FOREGROUND, 255, t);
+        let x = card.close;
+        let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, x.w / 5);
+        for (a, b) in [((cx - r, cy - r), (cx + r, cy + r)), ((cx - r, cy + r), (cx + r, cy - r))] {
+            c.line(p(a.0, a.1), p(b.0, b.1), 3 * 16, theme::FOREGROUND, 255);
+        }
+    }
+}

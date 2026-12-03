@@ -76,6 +76,8 @@ pub trait Policy {
     fn paint_background(&mut self, _fb: &mut [u32], _stride: i32, _clip: Rect) -> bool {
         false
     }
+    /// Paint over the windows (the system bars): the part `clip` of the screen, after every window and before the pointer.
+    fn paint_overlay(&mut self, _fb: &mut [u32], _stride: i32, _clip: Rect) {}
     /// What came of starting a program the policy asked for (`AgentRequest::Exec`): whether it runs, and a line to tell the user.
     fn launch_result(&mut self, _c: &mut Ctl<'_>, _program: &str, _ok: bool, _text: &str) {}
     /// The desktop role told the compositor a program's id (for rules that match on it).

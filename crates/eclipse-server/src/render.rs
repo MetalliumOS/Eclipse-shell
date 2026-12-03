@@ -94,6 +94,7 @@ impl Server {
             let pool = w.shown.and_then(|b| self.st.pool_shm(w.sess, b.pool));
             draw_window(host, fb, stride, clip, w, pool, border, look.background);
         }
+        self.policy.paint_overlay(fb, stride, clip);
     }
 }
 

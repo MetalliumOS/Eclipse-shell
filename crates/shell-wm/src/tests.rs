@@ -9,6 +9,12 @@ const RED: u32 = 0xCC2222;
 const GREEN: u32 = 0x22AA44;
 const W: i32 = 1024;
 const H: i32 = 768;
+/// Where the page ends and the navigation bar begins.
+const USABLE: i32 = H - 54;
+const BAR_Y: i32 = H - 27;
+const BACK_X: i32 = W / 2 - 216;
+const HOME_X: i32 = W / 2;
+const RECENTS_X: i32 = W / 2 + 216;
 
 fn sim() -> Sim {
     let mut s = Sim::new(W, H, alloc::boxed::Box::new(PagePolicy::new(W, H)));
@@ -18,7 +24,7 @@ fn sim() -> Sim {
 
 fn tile_center(_sim: &mut Sim, i: usize) -> (i32, i32) {
     // the policy is inside the server: ask a fresh shell of the same size (nothing has scrolled)
-    Shell::new(W, H).tile_center(i)
+    Shell::new(W, H - nav::bar_height(H)).tile_center(i)
 }
 
 fn press(sim: &mut Sim, x: i32, y: i32) {
@@ -62,7 +68,7 @@ fn a_program_opens_as_a_full_screen_page_with_no_border() {
     let mut a = Painter::connect(&mut s, 7);
     a.window(&mut s, 300, 200, RED, "Welcome");
     s.render();
-    for (x, y) in [(0, 0), (W - 1, 0), (0, H - 1), (W - 20, H - 20), (W / 2, H / 2)] {
+    for (x, y) in [(0, 0), (W - 1, 0), (0, USABLE - 1), (W - 20, USABLE - 20), (W / 2, H / 2)] {
         assert_eq!(s.pixel(x, y), RED, "({x},{y}) belongs to the page");
     }
 }
@@ -165,4 +171,69 @@ fn keys_at_home_do_not_reach_pages() {
     key(&mut s, 30);
     let seen = a.pump(&mut s, RED);
     assert!(!seen.iter().any(|e| e.kind == ev::KEY), "a hidden page gets no keys: {seen:?}");
+}
+
+#[test]
+fn the_bar_is_drawn_over_the_page_with_its_three_buttons() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.render();
+    assert_eq!(s.pixel(10, BAR_Y), nav::BAR_BG, "the bar is black, not the page");
+    assert_eq!(s.pixel(HOME_X, BAR_Y), 0xE6E6E6, "the home dot");
+    assert_eq!(s.pixel(RECENTS_X - 9, BAR_Y), 0xE6E6E6, "the recents square's edge");
+    assert_eq!(s.pixel(BACK_X, BAR_Y), 0xE6E6E6, "the back triangle");
+}
+
+#[test]
+fn the_home_button_goes_home_and_the_back_button_closes_the_page() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.render();
+    let _ = a.pump(&mut s, RED);
+    tap(&mut s, BACK_X, BAR_Y);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "back asks the page to close: {seen:?}");
+    assert!(!seen.iter().any(|e| e.kind == ev::POINTER_BUTTON), "the page never sees the bar press");
+    tap(&mut s, HOME_X, BAR_Y);
+    assert!(shows_tile(&mut s, 0), "home");
+    assert_eq!(s.server.windows().len(), 1, "the page was only hidden");
+}
+
+#[test]
+fn recents_lists_the_pages_and_a_card_opens_one() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    b.window(&mut s, 300, 200, GREEN, "Terminal");
+    s.render();
+    tap(&mut s, RECENTS_X, BAR_Y);
+    s.render();
+    let cards = nav::cards(Rect::new(0, 0, W, USABLE), 2);
+    // newest first: the first card is Terminal, the second Welcome
+    let first = cards[0].card.center();
+    let second = cards[1].card.center();
+    assert_ne!(s.pixel(first.0, first.1), GREEN, "recents is not the page");
+    tap(&mut s, second.0, second.1);
+    s.render();
+    assert_eq!(s.pixel(W / 2, H / 2), RED, "the second card opened the older page");
+    // the recents button toggles the view, Back leaves it
+    tap(&mut s, RECENTS_X, BAR_Y);
+    tap(&mut s, BACK_X, BAR_Y);
+    assert!(shows_tile(&mut s, 0), "back from recents is home");
+}
+
+#[test]
+fn a_card_cross_closes_its_page() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.render();
+    tap(&mut s, RECENTS_X, BAR_Y);
+    let cross = nav::cards(Rect::new(0, 0, W, USABLE), 1)[0].close.center();
+    tap(&mut s, cross.0, cross.1);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "{seen:?}");
 }

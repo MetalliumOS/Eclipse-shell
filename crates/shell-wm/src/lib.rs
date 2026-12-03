@@ -14,6 +14,9 @@ use alloc::vec::Vec;
 use eclipse_proto::state;
 use eclipse_server::{AgentRequest, Ctl, Policy, Rect, WinId};
 use metallium_gfx::Canvas;
+use nav::{Button, Nav};
+
+pub mod nav;
 use metallium_input::Phase;
 use shell_core::{Action, Shell, APPS};
 
@@ -25,8 +28,6 @@ pub mod keys {
     pub const LEFT_META: u16 = 125;
 }
 
-/// A press this close to the bottom edge (pixels) can start a swipe home.
-const EDGE: i32 = 28;
 /// How far up (pixels) the swipe must go.
 const SWIPE: i32 = 64;
 
@@ -40,11 +41,20 @@ pub struct PagePolicy {
     edge: Option<i32>,
     /// The pointer is pressed on the home screen.
     down: bool,
+    nav: Nav,
+    /// The navigation button the pointer is pressed on.
+    pressed: Option<Button>,
+    /// The recents view is shown (only while home is).
+    recents: bool,
+    /// The pages' titles, for the recents view (which is drawn without a `Ctl`).
+    titles: Vec<(WinId, String)>,
 }
 
 impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
-        PagePolicy { shell: Shell::new(w, h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false }
+        let nav = Nav::new(w, h);
+        let u = nav.usable();
+        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new() }
     }
 
     pub fn at_home(&self) -> bool {
@@ -74,6 +84,7 @@ impl PagePolicy {
         c.raise(id);
         c.focus(Some(id));
         self.home = false;
+        self.recents = false;
         self.redraw(c);
     }
 
@@ -83,12 +94,47 @@ impl PagePolicy {
         }
         c.focus(None);
         self.home = true;
+        self.recents = false;
         self.edge = None;
         self.redraw(c);
     }
 
+    fn open_recents(&mut self, c: &mut Ctl<'_>) {
+        self.go_home(c);
+        self.recents = true;
+        self.redraw(c);
+    }
+
+    /// The pages in the recents view, newest first.
+    fn recent_pages(&self) -> Vec<WinId> {
+        self.pages.iter().rev().copied().collect()
+    }
+
+    fn back(&mut self, c: &mut Ctl<'_>) {
+        if self.recents {
+            self.go_home(c);
+        } else if !self.home {
+            if let Some(top) = self.pages.last().copied() {
+                c.close(top); // the page decides
+            }
+        } else if self.shell.page() != 0 {
+            self.shell.flip(c.now_ms() as u32);
+            self.redraw(c);
+        }
+    }
+
+    fn press(&mut self, c: &mut Ctl<'_>, b: Button) {
+        match b {
+            Button::Back => self.back(c),
+            Button::Home => self.go_home(c),
+            Button::Recents if self.recents => self.go_home(c),
+            Button::Recents => self.open_recents(c),
+        }
+    }
+
     /// Tiles show which programs have a page.
     fn mark_running(&mut self, c: &Ctl<'_>) {
+        self.titles = self.pages.iter().map(|p| (*p, c.info(*p).map(|w| w.title).unwrap_or_default())).collect();
         let mut on = alloc::vec![false; APPS.len()];
         for p in &self.pages {
             if let Some(i) = c.info(*p).and_then(|w| Shell::tile_named(&w.title)) {
@@ -129,8 +175,7 @@ impl Policy for PagePolicy {
             c.focus(Some(id));
             return;
         }
-        let s = c.screen();
-        c.place(id, s, 0, state::FULLSCREEN);
+        c.place(id, self.nav.usable(), 0, state::FULLSCREEN);
         self.show(c, id);
         self.mark_running(c);
     }
@@ -163,11 +208,9 @@ impl Policy for PagePolicy {
                 }
                 true
             }
-            keys::ESC if !self.home => {
+            keys::ESC if !self.home || self.recents => {
                 if down && !repeat {
-                    if let Some(top) = self.pages.last().copied() {
-                        c.close(top); // Back: the page decides
-                    }
+                    self.back(c);
                 }
                 true
             }
@@ -187,6 +230,37 @@ impl Policy for PagePolicy {
             return self.home;
         }
         let now = c.now_ms() as u32;
+        // the navigation bar: a press on it is never the page's; a drag up from it goes home
+        if down && self.nav.bar.contains(x, y) {
+            self.pressed = self.nav.hit(x, y);
+            self.edge = Some(y);
+            c.damage(self.nav.bar);
+            return true;
+        }
+        if !down && self.edge.take().is_some() {
+            if let Some(b) = self.pressed.take() {
+                c.damage(self.nav.bar);
+                if self.nav.hit(x, y) == Some(b) {
+                    self.press(c, b);
+                }
+            }
+            return true;
+        }
+        if self.recents {
+            if down {
+                let titles = self.recent_pages();
+                for (i, card) in nav::cards(self.nav.usable(), titles.len()).iter().enumerate() {
+                    if card.close.contains(x, y) {
+                        c.close(titles[i]);
+                        break;
+                    } else if card.card.contains(x, y) {
+                        self.show(c, titles[i]);
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
         if self.home {
             self.down = down;
             let phase = if down { Phase::Down } else { Phase::Up };
@@ -196,18 +270,20 @@ impl Policy for PagePolicy {
             self.redraw(c);
             return true;
         }
-        // a page: a press at the bottom edge is the start of a swipe home, not the page's
-        if down && y >= c.screen().h - EDGE {
-            self.edge = Some(y);
-            return true;
-        }
-        if !down && self.edge.take().is_some() {
-            return true;
-        }
         false
     }
 
     fn motion(&mut self, c: &mut Ctl<'_>, x: i32, y: i32) -> bool {
+        if let Some(y0) = self.edge {
+            if y0 - y >= SWIPE && !self.home {
+                self.pressed = None;
+                self.go_home(c);
+            }
+            return true;
+        }
+        if self.recents {
+            return true;
+        }
         if self.home {
             if self.down {
                 let now = c.now_ms() as u32;
@@ -216,15 +292,7 @@ impl Policy for PagePolicy {
             }
             return true;
         }
-        match self.edge {
-            Some(y0) => {
-                if y0 - y >= SWIPE {
-                    self.go_home(c);
-                }
-                true
-            }
-            None => false,
-        }
+        false
     }
 
     fn tick(&mut self, c: &mut Ctl<'_>, now_ms: u64) {
@@ -238,10 +306,25 @@ impl Policy for PagePolicy {
             return false;
         }
         let m = self.shell.metrics();
-        let mut canvas = Canvas::new(fb, m.w, m.h, stride);
+        let mut canvas = Canvas::new(fb, m.w, m.h + self.nav.bar.h, stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
-        self.shell.draw(&mut canvas);
+        if self.recents {
+            let titles: Vec<String> = self.recent_pages().iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
+            let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
+            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, m.text_scale);
+        } else {
+            self.shell.draw(&mut canvas);
+        }
         true
+    }
+
+    fn paint_overlay(&mut self, fb: &mut [u32], stride: i32, clip: Rect) {
+        if !clip.overlaps(&self.nav.bar) {
+            return;
+        }
+        let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
+        canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
+        self.nav.draw(&mut canvas, self.pressed, self.recents);
     }
 
     fn take_agent_requests(&mut self) -> Vec<AgentRequest> {
