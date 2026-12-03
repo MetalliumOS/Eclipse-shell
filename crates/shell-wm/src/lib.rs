@@ -55,13 +55,15 @@ pub struct PagePolicy {
     kbd_down: Option<osk::Key>,
     /// When the held key last repeated (ms), for Backspace held down.
     kbd_repeat: u64,
+    /// The user's accent colour (an index), as the compositor last told us.
+    accent: usize,
 }
 
 impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
         let nav = Nav::new(w, h);
         let u = nav.usable();
-        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0 }
+        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
     }
 
     pub fn at_home(&self) -> bool {
@@ -221,7 +223,9 @@ impl PagePolicy {
         if let Some(page) = self.page_of_tile(c, i) {
             self.show(c, page); // it runs: back to its page
         } else if let Some(id) = self.shell.program(i) {
-            self.exec.push(AgentRequest::Exec(String::from(id)));
+            // (a program with more than one ability: the tile names which one, as `id#n`)
+            let ability = self.shell.ability(i);
+            self.exec.push(AgentRequest::Exec(if ability == 0 { String::from(id) } else { alloc::format!("{id}#{ability}") }));
         } else {
             self.shell.toast(alloc::format!("{} is not available yet", APPS[i].name), now);
         }
@@ -265,6 +269,14 @@ impl Policy for PagePolicy {
             want::TEXT_INPUT if top => self.set_keyboard(c, true),
             want::NO_TEXT_INPUT if top => self.set_keyboard(c, false),
             _ => {}
+        }
+    }
+
+    fn setting_changed(&mut self, c: &mut Ctl<'_>, key: u32) {
+        if key == eclipse_proto::setting::ACCENT {
+            self.accent = c.accent() as usize;
+            self.shell.set_accent(self.accent);
+            self.redraw(c);
         }
     }
 
@@ -425,7 +437,7 @@ impl Policy for PagePolicy {
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
         if show_kbd {
-            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()));
+            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()), eclipse_ui::theme::ACCENTS[self.accent % eclipse_ui::theme::ACCENTS.len()]);
         }
         self.nav.draw(&mut canvas, self.pressed, self.kbd);
     }

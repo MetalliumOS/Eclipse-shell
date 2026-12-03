@@ -40,6 +40,7 @@ impl Server {
                 OK
             }
             op::CREATE => self.create(host, sess, num, w[1], w[2]),
+            op::SET_SETTING => self.set_setting(host, arg, w),
             op::GL_RELOAD => {
                 // anyone may ask: it only makes the desktop role read the user's own file again
                 self.st.agent_queue.push(crate::AgentRequest::Reload);
@@ -141,6 +142,41 @@ impl Server {
         }
     }
 
+    /// A client changes a system setting: keep it, tell every client, tell the policy.
+    fn set_setting(&mut self, host: &mut dyn Host, key: u32, w: [u64; 3]) -> [u64; 3] {
+        match key {
+            p::setting::ACCENT => {
+                if w[1] >= p::setting::ACCENTS as u64 {
+                    return err(p::E_INVAL);
+                }
+                self.st.accent = w[1] as u32;
+            }
+            p::setting::NAME => {
+                let words = [w[1] as u32, (w[1] >> 32) as u32, w[2] as u32];
+                let (bytes, n) = p::setting::name_bytes(words);
+                if core::str::from_utf8(&bytes[..n]).is_err() || bytes[..n].iter().any(|c| c.is_ascii_control()) {
+                    return err(p::E_INVAL);
+                }
+                self.st.name = words;
+            }
+            _ => return err(p::E_INVAL),
+        }
+        for s in 0..self.st.sessions.len() {
+            self.send_setting(host, s, key);
+        }
+        self.with_policy(host, |pol, c| pol.setting_changed(c, key));
+        OK
+    }
+
+    /// Tell session `sess` the value of setting `key`.
+    fn send_setting(&mut self, host: &mut dyn Host, sess: usize, key: u32) {
+        let e = match key {
+            p::setting::ACCENT => Event { kind: ev::SETTING, a: key, b: self.st.accent, ..Default::default() },
+            _ => Event { kind: ev::SETTING, a: key, b: self.st.name[0], c: self.st.name[1], d: self.st.name[2], ..Default::default() },
+        };
+        self.st.send(host, sess, e);
+    }
+
     fn hello(&mut self, host: &mut dyn Host, sender: Task, version: u32) -> [u64; 3] {
         if version != p::VERSION {
             return err(p::E_INVAL);
@@ -197,6 +233,10 @@ impl Server {
             self.deliver_agent(host);
             self.st.flush_wakes(host);
         }
+
+        // a client learns the settings as it arrives
+        self.send_setting(host, i, p::setting::ACCENT);
+        self.send_setting(host, i, p::setting::NAME);
         [0, slot as u64, 0]
     }
 

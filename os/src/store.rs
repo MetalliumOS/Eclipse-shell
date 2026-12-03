@@ -1,13 +1,13 @@
-//! What the Settings page keeps, as two small files under `/data`: the device name and the accent colour (an index into the theme's palette). Other pages read them to
-//! follow the user's choices (the terminal's prompt colour, the `fetch` name line).
+//! What the Settings program keeps, as two small files in its own data directory: the device name and the accent colour (an index into the theme's palette). The background
+//! ability (`settingsd`) reads them at login and tells the compositor, which tells every program (SETTING events); the page writes them and tells the compositor too.
 use alloc::string::{String, ToString};
 use eclipse_ui::theme::ACCENTS;
 use metallium_programs::fs;
 
-const NAME: &str = "/data/settings-device-name";
-const ACCENT: &str = "/data/settings-accent";
+const NAME: &str = "/data/device-name";
+const ACCENT: &str = "/data/accent";
 
-pub const NAME_MAX: usize = 24;
+pub const NAME_MAX: usize = eclipse_proto::setting::NAME_MAX;
 pub const DEFAULT_NAME: &str = "metallium";
 
 pub fn load_name() -> String {

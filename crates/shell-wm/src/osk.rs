@@ -8,8 +8,6 @@ use metallium_gfx::{Canvas, Rect as G};
 const PANEL: u32 = 0x000000;
 const KEY: u32 = 0x333333;
 const KEY_SPECIAL: u32 = 0x1F1F1F;
-/// A pressed key and an active Shift take the shell's first accent, as a tile would.
-const KEY_DOWN: u32 = eclipse_ui::theme::ACCENTS[0];
 const INK: u32 = 0xE6E6E6;
 
 pub const KEY_ENTER: u16 = 28;
@@ -125,11 +123,12 @@ fn p(x: i32, y: i32) -> (i32, i32) {
     (x * 16, y * 16)
 }
 
-pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts) {
+/// A pressed key and an active Shift take the user's accent colour, as a tile would.
+pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts, accent: u32) {
     c.fill(g(area), PANEL);
     for (r, k) in layout(area, st) {
         let special = matches!(k, Key::Shift | Key::Back | Key::Enter | Key::Layer);
-        let colour = if Some(k) == down || (k == Key::Shift && st.shift) { KEY_DOWN } else if special { KEY_SPECIAL } else { KEY };
+        let colour = if Some(k) == down || (k == Key::Shift && st.shift) { accent } else if special { KEY_SPECIAL } else { KEY };
         c.fill(g(r), colour); // flat squares, as tiles are
         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
         let label = |c: &mut Canvas, s: &str, face: &metallium_gfx::typeface::Face| eclipse_ui::fonts::text_centered(c, g(r), face, INK, s);

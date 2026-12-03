@@ -238,6 +238,9 @@ pub struct State {
     pub(crate) agent_queue: Vec<policy::AgentRequest>,
     /// Programs the policy asked to start (`AgentRequest::Exec`), for the system loop to start through the program manager.
     pub(crate) launches: Vec<String>,
+    /// The system settings every client is told about.
+    pub(crate) accent: u32,
+    pub(crate) name: [u32; 3],
 }
 
 pub struct Server {
@@ -271,6 +274,8 @@ impl Server {
             error: None,
             agent_queue: Vec::new(),
             launches: Vec::new(),
+            accent: 0,
+            name: eclipse_proto::setting::name_words("metallium"),
         };
         st.damage.add(Rect::new(0, 0, screen_w, screen_h));
         Server { st, policy }

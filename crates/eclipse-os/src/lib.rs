@@ -242,7 +242,7 @@ impl Os {
             busy = true;
             let (ok, text) = launch(self.cfg.control, &id);
             metallium_driver_rt::println!("[eclipse-shell] launch {id}: {text}");
-            self.server.launch_result(&mut self.host, &id, ok, &text);
+            self.server.launch_result(&mut self.host, id.split('#').next().unwrap_or(&id), ok, &text);
         }
         if self.server.needs_render() {
             let rects = self.server.render(&mut self.host, self.fb, self.w);
@@ -329,14 +329,20 @@ fn ask(control: u64, op: u64, id: &str) -> u64 {
 
 /// Start program `id`, installing it first if the manager does not know it (a program of the system image is installed by a link). Returns whether it runs now, and a
 /// line to show.
-pub fn launch(control: u64, id: &str) -> (bool, alloc::string::String) {
+pub fn launch(control: u64, request: &str) -> (bool, alloc::string::String) {
     use alloc::format;
+    // `id#n`: ability n of the program (the control protocol's w0 = op | ability << 8)
+    let (id, ability) = match request.split_once('#') {
+        Some((id, n)) => (id, n.parse::<u64>().unwrap_or(0)),
+        None => (request, 0),
+    };
     if control == 0 {
         return (false, format!("{id}: there is no program manager"));
     }
-    let mut r = ask(control, OP_START, id);
+    let start = OP_START | ability << 8;
+    let mut r = ask(control, start, id);
     if r == E_NOAPP && ask(control, OP_INSTALL, id) == 0 {
-        r = ask(control, OP_START, id);
+        r = ask(control, start, id);
     }
     match r {
         0 => (true, format!("{id} started")),

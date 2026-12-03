@@ -118,24 +118,26 @@ impl Page {
         }
     }
 
-    /// A tap at page point (x, y). Returns whether the keyboard should be up.
-    fn tap(&mut self, x: i32, y: i32) -> bool {
+    /// A tap at page point (x, y). Returns whether the keyboard should be up, and the accent the user picked, if they did.
+    fn tap(&mut self, x: i32, y: i32) -> (bool, Option<usize>) {
         let l = self.layout();
         let y = y - self.scroll.pixel();
         if l.field.contains(x, y) {
             self.name.focused = true;
             self.name.tap(l.f.body, x - l.field.x - l.field.h / 4);
             self.saved = None;
-            return true;
+            return (true, None);
         }
         self.name.focused = false;
+        let mut picked = None;
         for (i, s) in l.swatches.iter().enumerate() {
             if s.contains(x, y) {
                 self.accent = i;
                 self.saved = Some(store::save_accent(i));
+                picked = Some(i);
             }
         }
-        false
+        (false, picked)
     }
 
     fn submit(&mut self) {
@@ -204,7 +206,10 @@ fn main(_c: &Ctx) -> u64 {
                         if page.scrolling {
                             page.scroll.release(page.speed, e.time as u32);
                         } else {
-                            let keyboard = page.tap(x, y);
+                            let (keyboard, picked) = page.tap(x, y);
+                            if let Some(i) = picked {
+                                let _ = conn.set_accent(&mut t, i as u32); // everyone follows
+                            }
                             let _ = conn.want(&mut t, num, if keyboard { want::TEXT_INPUT } else { want::NO_TEXT_INPUT });
                         }
                         redraw = true;
@@ -213,6 +218,7 @@ fn main(_c: &Ctx) -> u64 {
                 ev::KEY if e.b != 0 && page.name.focused => match page.name.key(e.a as u32, e.d as u32) {
                     Outcome::Submit => {
                         page.submit();
+                        let _ = conn.set_name(&mut t, page.name.text().trim());
                         let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
                         redraw = true;
                     }

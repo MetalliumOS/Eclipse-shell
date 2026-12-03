@@ -82,6 +82,8 @@ pub trait Policy {
     fn launch_result(&mut self, _c: &mut Ctl<'_>, _program: &str, _ok: bool, _text: &str) {}
     /// The desktop role told the compositor a program's id (for rules that match on it).
     fn program_named(&mut self, _program: Program, _name: &str) {}
+    /// A system setting changed (`eclipse_proto::setting`): the policy reads the new value from the `Ctl`.
+    fn setting_changed(&mut self, _c: &mut Ctl<'_>, _key: u32) {}
 }
 
 /// The policy's handle on the compositor.
@@ -103,6 +105,10 @@ impl Ctl<'_> {
     /// Send a KEY event to a window as if a keyboard made it (the on-screen keyboard): `st` 0 up, 1 down, 2 repeat; `ch` the character (0: none).
     pub fn send_key(&mut self, id: WinId, code: u16, st: u32, mods: u32, ch: u32) {
         self.st.send_to(self.host, id, eclipse_proto::Event { kind: eclipse_proto::ev::KEY, a: code as u32, b: st, c: mods, d: ch, ..Default::default() });
+    }
+    /// The accent colour's index.
+    pub fn accent(&self) -> u32 {
+        self.st.accent
     }
     pub fn focused(&self) -> Option<WinId> {
         self.st.focus

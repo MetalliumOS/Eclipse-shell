@@ -22,19 +22,21 @@ pub struct App {
     pub tile: TileSize,
     pub accent: usize,
     pub program: Option<&'static str>,
+    /// Which of the program's abilities the tile starts (a program may have a background ability of its own before its page).
+    pub ability: usize,
 }
 
 pub const APPS: &[App] = &[
-    App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: Some("terminal") },
-    App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome") },
-    App { name: "Settings", tile: TileSize::Medium, accent: 4, program: Some("settings") },
-    App { name: "Files", tile: TileSize::Medium, accent: 6, program: None },
-    App { name: "Network", tile: TileSize::Small, accent: 2, program: None },
-    App { name: "Clock", tile: TileSize::Small, accent: 1, program: None },
-    App { name: "Store", tile: TileSize::Medium, accent: 5, program: None },
-    App { name: "Notes", tile: TileSize::Small, accent: 7, program: None },
-    App { name: "Photos", tile: TileSize::Wide, accent: 2, program: None },
-    App { name: "Music", tile: TileSize::Medium, accent: 4, program: None },
+    App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: Some("terminal"), ability: 0 },
+    App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome"), ability: 0 },
+    App { name: "Settings", tile: TileSize::Medium, accent: 4, program: Some("settings"), ability: 1 },
+    App { name: "Files", tile: TileSize::Medium, accent: 6, program: None, ability: 0 },
+    App { name: "Network", tile: TileSize::Small, accent: 2, program: None, ability: 0 },
+    App { name: "Clock", tile: TileSize::Small, accent: 1, program: None, ability: 0 },
+    App { name: "Store", tile: TileSize::Medium, accent: 5, program: None, ability: 0 },
+    App { name: "Notes", tile: TileSize::Small, accent: 7, program: None, ability: 0 },
+    App { name: "Photos", tile: TileSize::Wide, accent: 2, program: None, ability: 0 },
+    App { name: "Music", tile: TileSize::Medium, accent: 4, program: None, ability: 0 },
 ];
 
 /// The accent index of tile `i`.
@@ -65,6 +67,8 @@ pub struct Shell {
     grid_rows: i32,
     running: Vec<bool>,
     toast: Option<(String, u32)>,
+    /// The user's accent colour (an index into the palette).
+    accent_index: usize,
 }
 
 impl Shell {
@@ -84,6 +88,7 @@ impl Shell {
             grid_rows,
             running: alloc::vec![false; APPS.len()],
             toast: None,
+            accent_index: 0,
             m,
         }
     }
@@ -110,6 +115,16 @@ impl Shell {
     /// The program a tile starts.
     pub fn program(&self, i: usize) -> Option<&'static str> {
         APPS[i].program
+    }
+
+    /// The ability of tile `i`'s program that the tile starts.
+    pub fn ability(&self, i: usize) -> usize {
+        APPS[i].ability
+    }
+
+    /// The user's accent colour changed.
+    pub fn set_accent(&mut self, index: usize) {
+        self.accent_index = index % ACCENTS.len();
     }
 
     /// The tile that starts program `id`, or the tile named `name`.
@@ -235,7 +250,7 @@ impl Shell {
         for k in 0..2 {
             let on = k == self.page();
             let d = (m.bottom / 5).max(6);
-            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { theme::FOREGROUND } else { 0x404040 });
+            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { ACCENTS[self.accent_index] } else { 0x404040 });
         }
         // the status line
         if let Some((text, _)) = &self.toast {

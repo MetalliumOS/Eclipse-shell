@@ -328,3 +328,72 @@ fn every_key_of_every_layer_is_on_the_screen_and_none_overlap() {
         }
     }
 }
+
+fn settings_in(events: &[eclipse_proto::Event]) -> (Option<u32>, Option<alloc::string::String>) {
+    let mut accent = None;
+    let mut name = None;
+    for e in events.iter().filter(|e| e.kind == ev::SETTING) {
+        match e.a {
+            eclipse_proto::setting::ACCENT => accent = Some(e.b),
+            _ => {
+                let (b, n) = eclipse_proto::setting::name_bytes([e.b, e.c, e.d]);
+                name = Some(String::from_utf8_lossy(&b[..n]).into_owned());
+            }
+        }
+    }
+    (accent, name)
+}
+
+#[test]
+fn a_client_is_told_the_settings_when_it_arrives_and_whenever_they_change() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let (accent, name) = settings_in(&a.pump(&mut s, RED));
+    assert_eq!((accent, name.as_deref()), (Some(0), Some("metallium")), "the defaults, on arrival");
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = b.pump(&mut s, RED);
+    b.conn.set_accent(&mut s.client(8), 3).unwrap();
+    b.conn.set_name(&mut s.client(8), "pixel nine").unwrap();
+    for p in [&mut a, &mut b] {
+        let (accent, name) = settings_in(&p.pump(&mut s, RED));
+        assert_eq!((accent, name.as_deref()), (Some(3), Some("pixel nine")), "every client hears of it");
+    }
+    // a client that arrives later gets the new values
+    let mut c = Painter::connect(&mut s, 9);
+    let (accent, name) = settings_in(&c.pump(&mut s, RED));
+    assert_eq!((accent, name.as_deref()), (Some(3), Some("pixel nine")));
+}
+
+#[test]
+fn a_setting_that_makes_no_sense_is_refused() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let _ = a.pump(&mut s, RED);
+    assert!(a.conn.set_accent(&mut s.client(7), 99).is_err());
+    assert!(a.conn.set_name(&mut s.client(7), "tab\there").is_err());
+    let (accent, _) = settings_in(&a.pump(&mut s, RED));
+    assert_eq!(accent, None, "nothing was announced");
+}
+
+#[test]
+fn the_keyboard_follows_the_accent_colour() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Terminal");
+    a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
+    a.conn.set_accent(&mut s.client(7), 5).unwrap();
+    // press the q key and look at it while it is down
+    let (x, y) = key_center(osk::State::default(), osk::Key::Ch('q'));
+    press(&mut s, x, y);
+    s.render();
+    assert_eq!(s.pixel(x - 20, y - 20), ACCENTS[5], "a pressed key is in the accent colour");
+    release(&mut s);
+}
+
+#[test]
+fn the_settings_tile_starts_the_page_ability_not_the_background_one() {
+    let mut s = sim();
+    let (x, y) = tile_center(&mut s, 2);
+    tap(&mut s, x, y);
+    assert_eq!(s.server.take_launches(), alloc::vec![String::from("settings#1")]);
+}

@@ -38,6 +38,9 @@ struct Term {
     cwd: String,
     /// The whole screen (the page is the part above the navigation bar).
     screen: (i32, i32),
+    /// The user's accent colour and device name (SETTING events).
+    accent: usize,
+    device: String,
 }
 
 /// Turn `p` (absolute or relative to `cwd`) into a clean absolute path.
@@ -75,7 +78,8 @@ impl Term {
 
     fn run(&mut self, line: &str) {
         let prompt = format!("{} > {}", self.cwd, line);
-        self.say(ACCENTS[0], &prompt);
+        let accent = self.accent();
+        self.say(accent, &prompt);
         let mut it = line.split_whitespace();
         let Some(cmd) = it.next() else { return };
         let arg = it.next();
@@ -144,9 +148,16 @@ impl Term {
 
     /// The machine summary beside the chip logo, as the OS console's `fetch` prints it.
     fn fetch(&mut self) {
-        for (i, (k, v)) in sysinfo::rows(self.screen).iter().enumerate() {
-            self.lines.push((ACCENTS[3], format!("{k:<8}{v}"), i as u8 + 1));
+        let mut rows = alloc::vec![("NAME", self.device.clone())];
+        rows.extend(sysinfo::rows(self.screen));
+        rows.truncate(8);
+        for (i, (k, v)) in rows.iter().enumerate() {
+            self.lines.push((self.accent(), format!("{k:<8}{v}"), i as u8 + 1));
         }
+    }
+
+    fn accent(&self) -> u32 {
+        ACCENTS[self.accent % ACCENTS.len()]
     }
 
     fn cols(&self) -> i32 {
@@ -185,7 +196,7 @@ impl Term {
         let pc: Vec<char> = prompt.chars().collect();
         let pparts: Vec<String> = pc.chunks(cols).map(|p| p.iter().collect()).collect();
         for p in &pparts {
-            rows_text.push((ACCENTS[3], p.clone(), 0));
+            rows_text.push((self.accent(), p.clone(), 0));
         }
         let start = rows_text.len().saturating_sub(rows);
         // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
@@ -238,6 +249,8 @@ fn main(_c: &Ctx) -> u64 {
         input: String::new(),
         cwd: String::from("/"),
         screen: (sw as i32, sh as i32),
+        accent: 0,
+        device: String::from("metallium"),
     };
     term.say(
         theme::SUBTLE,
@@ -269,6 +282,15 @@ fn main(_c: &Ctx) -> u64 {
                 // a tap on the text area: ask for the on-screen keyboard
                 ev::POINTER_BUTTON if e.a == 1 && e.b == 1 => {
                     let _ = conn.want(&mut t, num, want::TEXT_INPUT);
+                }
+                ev::SETTING => {
+                    if e.a == eclipse_proto::setting::ACCENT {
+                        term.accent = e.b as usize;
+                    } else {
+                        let (b, n) = eclipse_proto::setting::name_bytes([e.b, e.c, e.d]);
+                        term.device = String::from_utf8_lossy(&b[..n]).into_owned();
+                    }
+                    redraw = true;
                 }
                 ev::CLOSE_REQUEST => {
                     conn.destroy(&mut t, num);
