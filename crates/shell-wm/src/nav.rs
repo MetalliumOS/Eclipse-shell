@@ -35,14 +35,12 @@ pub fn bar_height(h: i32) -> i32 {
 
 pub struct Nav {
     pub bar: Rect,
-    /// The Recents button is shown on the start screen and in the recents view, not while a page is open.
-    pub recents_visible: bool,
 }
 
 impl Nav {
     pub fn new(w: i32, h: i32) -> Nav {
         let b = bar_height(h);
-        Nav { bar: Rect::new(0, h - b, w, b), recents_visible: true }
+        Nav { bar: Rect::new(0, h - b, w, b) }
     }
 
     /// The rectangle pages and the start screen use: everything above the bar.
@@ -62,15 +60,12 @@ impl Nav {
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Button> {
-        [Button::Back, Button::Home, Button::Recents].into_iter().filter(|b| *b != Button::Recents || self.recents_visible).find(|b| self.cell(*b).contains(x, y))
+        [Button::Back, Button::Home, Button::Recents].into_iter().find(|b| self.cell(*b).contains(x, y))
     }
 
     pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>) {
         c.fill(g(self.bar), BAR_BG);
         for b in [Button::Back, Button::Home, Button::Recents] {
-            if b == Button::Recents && !self.recents_visible {
-                continue;
-            }
             let cell = self.cell(b);
             if pressed == Some(b) {
                 c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, PRESSED, 255);

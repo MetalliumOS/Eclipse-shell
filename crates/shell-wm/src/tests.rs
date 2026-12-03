@@ -181,11 +181,9 @@ fn the_bar_is_drawn_over_the_page_with_its_three_buttons() {
     s.render();
     assert_eq!(s.pixel(10, BAR_Y), nav::BAR_BG, "the bar is black, not the page");
     assert_eq!(s.pixel(HOME_X, BAR_Y), 0xE6E6E6, "the home dot");
-    assert_eq!(s.pixel(RECENTS_X, BAR_Y), nav::BAR_BG, "no recents button while a page is open");
+    assert_eq!(s.pixel(RECENTS_X, BAR_Y), 0xE6E6E6, "the recents square is there while a page is open");
     assert_eq!(s.pixel(BACK_X, BAR_Y), 0xE6E6E6, "the back triangle");
-    key(&mut s, keys::HOME);
-    s.render();
-    assert_eq!(s.pixel(RECENTS_X, BAR_Y), 0xE6E6E6, "a solid recents square at home");
+
 }
 
 #[test]
@@ -212,7 +210,6 @@ fn recents_lists_the_pages_and_a_card_opens_one() {
     a.window(&mut s, 300, 200, RED, "Welcome");
     b.window(&mut s, 300, 200, GREEN, "Terminal");
     s.render();
-    key(&mut s, keys::HOME);
     tap(&mut s, RECENTS_X, BAR_Y);
     s.render();
     let cards = nav::cards(Rect::new(0, 0, W, USABLE), 2);
@@ -224,7 +221,6 @@ fn recents_lists_the_pages_and_a_card_opens_one() {
     s.render();
     assert_eq!(s.pixel(W / 2, H / 2), RED, "the second card opened the older page");
     // the recents button toggles the view, Back leaves it
-    key(&mut s, keys::HOME);
     tap(&mut s, RECENTS_X, BAR_Y);
     tap(&mut s, BACK_X, BAR_Y);
     assert!(shows_tile(&mut s, 0), "back from recents is home");
@@ -236,7 +232,6 @@ fn a_card_cross_closes_its_page() {
     let mut a = Painter::connect(&mut s, 7);
     a.window(&mut s, 300, 200, RED, "Welcome");
     s.render();
-    key(&mut s, keys::HOME);
     tap(&mut s, RECENTS_X, BAR_Y);
     let cross = nav::cards(Rect::new(0, 0, W, USABLE), 1)[0].close.center();
     tap(&mut s, cross.0, cross.1);

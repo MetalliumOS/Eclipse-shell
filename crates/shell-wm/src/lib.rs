@@ -84,7 +84,6 @@ impl PagePolicy {
         c.raise(id);
         c.focus(Some(id));
         self.home = false;
-        self.nav.recents_visible = false;
         self.recents = false;
         self.redraw(c);
     }
@@ -95,7 +94,6 @@ impl PagePolicy {
         }
         c.focus(None);
         self.home = true;
-        self.nav.recents_visible = true;
         self.recents = false;
         self.edge = None;
         self.redraw(c);

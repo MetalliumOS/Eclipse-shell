@@ -215,10 +215,6 @@ impl Shell {
             let scale = if app.tile == TileSize::Small { 1 } else { m.text_scale };
             let text_h = if scale == 1 { 13 } else { 9 * scale };
             c.text(r.x + m.gutter + 2, r.bottom() - text_h - m.gutter - 2, scale, theme::FOREGROUND, 255, app.name);
-            if self.running[i] {
-                let d = (m.unit / 8).max(6);
-                c.fill(Rect::new(r.right() - d - m.gutter, r.y + m.gutter, d, d), theme::FOREGROUND); // a program of this tile is running
-            }
         }
         // the app list: a page to the right
         let lx = m.w + ox;
