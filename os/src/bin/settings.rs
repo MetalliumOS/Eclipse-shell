@@ -4,6 +4,7 @@
 #![no_main]
 extern crate alloc;
 
+use alloc::string::String;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
 use eclipse_proto::{ev, want};
@@ -29,6 +30,8 @@ struct Page {
     w: i32,
     h: i32,
     name: TextField,
+    /// The name as last saved and announced: the field is saved when it loses the keyboard if it differs.
+    name_saved: String,
     accent: usize,
     scroll: Scroller,
     /// Where the pointer went down (page coordinates), whether it has become a scroll, and the last point and time for the speed.
@@ -118,16 +121,17 @@ impl Page {
         }
     }
 
-    /// A tap at page point (x, y). Returns whether the keyboard should be up, and the accent the user picked, if they did.
-    fn tap(&mut self, x: i32, y: i32) -> (bool, Option<usize>) {
+    /// A tap at page point (x, y). Returns whether the keyboard should be up, the accent the user picked, if they did, and whether the name field was left.
+    fn tap(&mut self, x: i32, y: i32) -> (bool, Option<usize>, bool) {
         let l = self.layout();
         let y = y - self.scroll.pixel();
         if l.field.contains(x, y) {
             self.name.focused = true;
             self.name.tap(l.f.body, x - l.field.x - l.field.h / 4);
             self.saved = None;
-            return (true, None);
+            return (true, None, false);
         }
+        let leaving = self.name.focused;
         self.name.focused = false;
         let mut picked = None;
         for (i, s) in l.swatches.iter().enumerate() {
@@ -137,13 +141,29 @@ impl Page {
                 picked = Some(i);
             }
         }
-        (false, picked)
+        (false, picked, leaving)
     }
 
-    fn submit(&mut self) {
-        let ok = store::save_name(self.name.text());
-        self.saved = Some(ok);
+    /// The field lost the keyboard (Enter, a tap elsewhere, Back, Home, closing): keep what was typed. Returns the name to tell the compositor, if it changed. An empty name
+    /// puts the saved one back.
+    fn commit_name(&mut self) -> Option<String> {
         self.name.focused = false;
+        let typed: String = self.name.text().trim().into();
+        if typed.is_empty() {
+            self.name.set_text(&self.name_saved.clone());
+            return None;
+        }
+        if typed == self.name_saved {
+            return None;
+        }
+        let ok = store::save_name(&typed);
+        self.saved = Some(ok);
+        if ok {
+            self.name_saved = typed.clone();
+            Some(typed)
+        } else {
+            None
+        }
     }
 }
 
@@ -160,6 +180,7 @@ fn main(_c: &Ctx) -> u64 {
         w: sw as i32,
         h: sh as i32,
         name: TextField::with_text(store::NAME_MAX, &store::load_name()),
+        name_saved: store::load_name(),
         accent: store::load_accent(),
         scroll: Scroller::new(0, sh as i32, 0),
         press: None,
@@ -206,7 +227,14 @@ fn main(_c: &Ctx) -> u64 {
                         if page.scrolling {
                             page.scroll.release(page.speed, e.time as u32);
                         } else {
-                            let (keyboard, picked) = page.tap(x, y);
+                            let (keyboard, picked, left_field) = page.tap(x, y);
+                            if left_field {
+                                // (the field was left without Enter: it is saved all the same)
+                                page.name.focused = true;
+                                if let Some(n) = page.commit_name() {
+                                    let _ = conn.set_name(&mut t, &n);
+                                }
+                            }
                             if let Some(i) = picked {
                                 let _ = conn.set_accent(&mut t, i as u32); // everyone follows
                             }
@@ -217,8 +245,9 @@ fn main(_c: &Ctx) -> u64 {
                 }
                 ev::KEY if e.b != 0 && page.name.focused => match page.name.key(e.a as u32, e.d as u32) {
                     Outcome::Submit => {
-                        page.submit();
-                        let _ = conn.set_name(&mut t, page.name.text().trim());
+                        if let Some(n) = page.commit_name() {
+                            let _ = conn.set_name(&mut t, &n);
+                        }
                         let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
                         redraw = true;
                     }
@@ -228,7 +257,17 @@ fn main(_c: &Ctx) -> u64 {
                     }
                     Outcome::Ignored => {}
                 },
+                // the shell hid the keyboard (Back, Home, another page): the field is done
+                ev::TEXT_INPUT_END => {
+                    if let Some(n) = page.commit_name() {
+                        let _ = conn.set_name(&mut t, &n);
+                    }
+                    redraw = true;
+                }
                 ev::CLOSE_REQUEST => {
+                    if let Some(n) = page.commit_name() {
+                        let _ = conn.set_name(&mut t, &n);
+                    }
                     conn.destroy(&mut t, num);
                     return 0;
                 }

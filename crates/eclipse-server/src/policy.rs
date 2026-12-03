@@ -106,6 +106,10 @@ impl Ctl<'_> {
     pub fn send_key(&mut self, id: WinId, code: u16, st: u32, mods: u32, ch: u32) {
         self.st.send_to(self.host, id, eclipse_proto::Event { kind: eclipse_proto::ev::KEY, a: code as u32, b: st, c: mods, d: ch, ..Default::default() });
     }
+    /// Send a window an event of the policy's own making (`TEXT_INPUT_END`).
+    pub fn send_event(&mut self, id: WinId, kind: u32) {
+        self.st.send_to(self.host, id, eclipse_proto::Event { kind, ..Default::default() });
+    }
     /// The accent colour's index.
     pub fn accent(&self) -> u32 {
         self.st.accent

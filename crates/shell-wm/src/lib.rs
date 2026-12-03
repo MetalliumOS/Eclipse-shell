@@ -99,6 +99,12 @@ impl PagePolicy {
             return;
         }
         self.kbd = on;
+        if !on {
+            // the page that had the keyboard is told, so a text field can finish (and save) what it was editing
+            if let Some(top) = self.pages.last().copied() {
+                c.send_event(top, eclipse_proto::ev::TEXT_INPUT_END);
+            }
+        }
         self.kbd_down = None;
         self.kbd_state = osk::State::default();
         let area = self.page_area();

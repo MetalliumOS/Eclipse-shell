@@ -397,3 +397,25 @@ fn the_settings_tile_starts_the_page_ability_not_the_background_one() {
     tap(&mut s, x, y);
     assert_eq!(s.server.take_launches(), alloc::vec![String::from("settings#1")]);
 }
+
+#[test]
+fn a_page_is_told_when_the_keyboard_goes_away_by_back_by_home_or_by_another_page() {
+    for how in 0..3 {
+        let mut s = sim();
+        let mut a = Painter::connect(&mut s, 7);
+        let n = a.window(&mut s, 300, 200, RED, "Settings");
+        let mut b = Painter::connect(&mut s, 8);
+        a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
+        s.render();
+        let _ = a.pump(&mut s, RED);
+        match how {
+            0 => tap(&mut s, BACK_X, BAR_Y),
+            1 => tap(&mut s, HOME_X, BAR_Y),
+            _ => {
+                b.window(&mut s, 300, 200, GREEN, "Terminal");
+            }
+        }
+        let seen = a.pump(&mut s, RED);
+        assert!(seen.iter().any(|e| e.kind == ev::TEXT_INPUT_END), "case {how}: {seen:?}");
+    }
+}
