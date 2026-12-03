@@ -84,6 +84,7 @@ impl PagePolicy {
         c.raise(id);
         c.focus(Some(id));
         self.home = false;
+        self.nav.recents_visible = false;
         self.recents = false;
         self.redraw(c);
     }
@@ -94,6 +95,7 @@ impl PagePolicy {
         }
         c.focus(None);
         self.home = true;
+        self.nav.recents_visible = true;
         self.recents = false;
         self.edge = None;
         self.redraw(c);
@@ -324,7 +326,7 @@ impl Policy for PagePolicy {
         }
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
-        self.nav.draw(&mut canvas, self.pressed, self.recents);
+        self.nav.draw(&mut canvas, self.pressed);
     }
 
     fn take_agent_requests(&mut self) -> Vec<AgentRequest> {

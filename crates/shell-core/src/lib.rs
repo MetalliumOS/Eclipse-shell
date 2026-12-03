@@ -206,7 +206,6 @@ impl Shell {
         c.fill(c.bounds(), theme::BACKGROUND);
         let ox = self.pan.pixel();
         // the start screen
-        c.text(m.margin + ox, m.margin + self.start.pixel(), m.title_scale, theme::FOREGROUND, 255, "start");
         for (i, app) in APPS.iter().enumerate() {
             let r = self.tile_rect(i, ox);
             if r.right() < 0 || r.x > m.w || r.bottom() < 0 || r.y > m.h {
@@ -224,7 +223,6 @@ impl Shell {
         // the app list: a page to the right
         let lx = m.w + ox;
         if lx < m.w {
-            c.text(m.margin + lx, m.margin, m.title_scale, theme::FOREGROUND, 255, "apps");
             let oy = self.list.pixel();
             let icon = m.row - 16;
             for (i, app) in APPS.iter().enumerate() {

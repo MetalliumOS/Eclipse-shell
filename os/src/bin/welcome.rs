@@ -30,7 +30,6 @@ impl Page {
         let m = Metrics::for_screen(self.w, self.h);
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), theme::BACKGROUND);
-        c.text(m.margin, m.margin, m.title_scale, theme::FOREGROUND, 255, "welcome");
         let s = m.text_scale;
         let line = 9 * s + 8;
         c.text(m.margin, m.top, s, theme::SUBTLE, 255, "This page belongs to a program.");

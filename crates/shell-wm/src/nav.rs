@@ -35,12 +35,14 @@ pub fn bar_height(h: i32) -> i32 {
 
 pub struct Nav {
     pub bar: Rect,
+    /// The Recents button is shown on the start screen and in the recents view, not while a page is open.
+    pub recents_visible: bool,
 }
 
 impl Nav {
     pub fn new(w: i32, h: i32) -> Nav {
         let b = bar_height(h);
-        Nav { bar: Rect::new(0, h - b, w, b) }
+        Nav { bar: Rect::new(0, h - b, w, b), recents_visible: true }
     }
 
     /// The rectangle pages and the start screen use: everything above the bar.
@@ -60,12 +62,15 @@ impl Nav {
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Button> {
-        [Button::Back, Button::Home, Button::Recents].into_iter().find(|b| self.cell(*b).contains(x, y))
+        [Button::Back, Button::Home, Button::Recents].into_iter().filter(|b| *b != Button::Recents || self.recents_visible).find(|b| self.cell(*b).contains(x, y))
     }
 
-    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, recents_open: bool) {
+    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>) {
         c.fill(g(self.bar), BAR_BG);
         for b in [Button::Back, Button::Home, Button::Recents] {
+            if b == Button::Recents && !self.recents_visible {
+                continue;
+            }
             let cell = self.cell(b);
             if pressed == Some(b) {
                 c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, PRESSED, 255);
@@ -81,10 +86,6 @@ impl Nav {
                 Button::Recents => {
                     let sq = Rect::new(cx - r, cy - r, 2 * r, 2 * r);
                     c.fill_round(g(sq), r / 4, ICON, 255);
-                    let t = (r / 4).max(2);
-                    if !recents_open {
-                        c.fill_round(g(inflate(sq, -t)), (r / 4 - t).max(0), BAR_BG, 255);
-                    }
                 }
             }
         }
@@ -101,7 +102,7 @@ pub struct Card {
 pub fn cards(area: Rect, n: usize) -> Vec<Card> {
     let cols = if area.w > area.h { 3 } else { 2 } as i32;
     let margin = (area.w / 24).max(12);
-    let top = (area.h / 8).max(48);
+    let top = (area.w / 24).max(12);
     let w = (area.w - margin * (cols + 1)) / cols;
     let h = w * 3 / 4;
     (0..n as i32)
@@ -117,9 +118,8 @@ pub fn cards(area: Rect, n: usize) -> Vec<Card> {
 /// Draw the recents view: the running pages, newest first, as cards.
 pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], scale: i32) {
     c.fill(g(area), theme::BACKGROUND);
-    c.text(area.w / 24 + 12, (area.h / 8 - 9 * scale * 2) / 2, scale * 2, theme::FOREGROUND, 255, "recent");
     if titles.is_empty() {
-        c.text(area.w / 24 + 12, area.h / 8 + 12, scale, theme::SUBTLE, 255, "No pages are running.");
+        c.text(area.w / 24 + 12, (area.w / 24).max(12), scale, theme::SUBTLE, 255, "No pages are running.");
         return;
     }
     for (i, (card, t)) in cards(area, titles.len()).iter().zip(titles).enumerate() {
