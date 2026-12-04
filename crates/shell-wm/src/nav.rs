@@ -116,13 +116,20 @@ pub fn cards(area: Rect, n: usize) -> Vec<Card> {
 }
 
 /// Draw the recents view: the running pages, newest first, as cards.
-pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], f: &eclipse_ui::fonts::Fonts) {
+/// `lift` is a card being dragged up: its index and how far (pixels); it follows the finger.
+pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts) {
     c.fill(g(area), theme::BACKGROUND);
     if titles.is_empty() {
         c.label(area.w / 24 + 12, (area.w / 24).max(12), f.body, theme::SUBTLE, 255, "No pages are running.");
         return;
     }
     for (i, (card, t)) in cards(area, titles.len()).iter().zip(titles).enumerate() {
+        let up = match lift {
+            Some((k, up)) if k == i => up,
+            _ => 0,
+        };
+        let (k, x) = (card.card, card.close);
+        let card = &Card { card: Rect::new(k.x, k.y - up, k.w, k.h), close: Rect::new(x.x, x.y - up, x.w, x.h) };
         c.fill(g(card.card), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
         c.label(card.card.x + 12, card.card.bottom() - f.body.line_height() - 8, f.body, theme::FOREGROUND, 255, t);
         let x = card.close;

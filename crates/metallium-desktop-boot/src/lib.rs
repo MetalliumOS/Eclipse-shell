@@ -12,7 +12,7 @@ use shell_wm::PagePolicy;
 
 /// Take over the screen. `display` is the endpoint programs with `permission = display` open pages on; `control` a send capability to the program manager (0: none);
 /// `manager` is its task id (0: none); `power` the power right's slot (0: none).
-pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64) -> ! {
+pub fn metallium_desktop_run(display: u64, gpu: u64, input: u64, framebuffer: u64, fb_handle: usize, manager: u32, power: u64, control: u64) {
     // This crate's copy of `metallium-driver-rt` has its own statics: like every boot service, the screen task lets the kernel choose mapping addresses.
     metallium_driver_rt::auto_maps();
     let cfg = Config { display, gpu, input, framebuffer, fb_handle, manager: (manager != 0).then_some(manager), power: (power != 0).then_some(power), control };

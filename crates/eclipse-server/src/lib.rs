@@ -52,6 +52,10 @@ pub trait Host {
     fn wake(&mut self, shm: ShmId, word: usize);
     /// The program a task belongs to (threads of one program share a session).
     fn program_of(&self, task: Task) -> Program;
+    /// Whether `task` belongs to a running ability of the installed program with id `id` (the program manager knows). Without a manager: no.
+    fn is_program(&self, _task: Task, _id: &str) -> bool {
+        false
+    }
     fn task_alive(&self, task: Task) -> bool;
     fn now_ms(&self) -> u64;
     /// The attention keys (Ctrl+Alt+Delete, Ctrl+Shift+Escape) were pressed. No program sees them.
@@ -59,6 +63,14 @@ pub trait Host {
     /// Switch the machine off (0) or restart it (1), if the compositor holds the right. Does not return when it works.
     fn power(&mut self, _what: u32) -> i64 {
         -1
+    }
+    /// End the session this screen belongs to (the session service kills its programs and the screen task goes back to the login). False: there is no session to end.
+    fn logout(&mut self) -> bool {
+        false
+    }
+    /// Bring another login to the front, leaving this session running. False: nowhere to go.
+    fn switch_user(&mut self) -> bool {
+        false
     }
 }
 
@@ -152,6 +164,41 @@ pub(crate) struct Window {
     pub state: u32,
     pub cursor: u32,
     pub frame_wanted: bool,
+    /// A page transition under way (see [`Fx`]).
+    pub fx: Option<Fx>,
+}
+
+/// How long a page takes to slide in and to fade out (ms).
+pub const FX_IN_MS: u64 = 220;
+pub const FX_OUT_MS: u64 = 140;
+
+/// A transition: a page *appears* (slides up a little while it fades in) or *vanishes* (fades out, then is hidden). `start` is set when the
+/// window is first drawn, so a page that is not mapped yet does not spend its animation unseen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fx {
+    pub out: bool,
+    pub start: Option<u64>,
+}
+
+impl Fx {
+    pub fn ms(&self) -> u64 {
+        if self.out { FX_OUT_MS } else { FX_IN_MS }
+    }
+    /// Progress 0..=1024 at `now`.
+    pub fn progress(&self, now: u64) -> i32 {
+        let t = now.saturating_sub(self.start.unwrap_or(now)).min(self.ms());
+        (t * 1024 / self.ms()) as i32
+    }
+    /// (opacity 0..=255, pixels the page is still below its place) at `now`, for a page whose height is `h`.
+    pub fn look(&self, now: u64, h: i32) -> (u32, i32) {
+        let u = 1024 - self.progress(now); // 1024 at the start, 0 at the end
+        let eased = 1024 - (u * u / 1024) * u / 1024; // cubic ease-out, 0..=1024
+        if self.out {
+            (((1024 - self.progress(now)) * 255 / 1024) as u32, 0)
+        } else {
+            ((eased * 255 / 1024) as u32, (h / 12) * (1024 - eased) / 1024)
+        }
+    }
 }
 
 impl Window {
@@ -207,6 +254,8 @@ pub(crate) fn intersect(r: &Rect, c: &Rect) -> Rect {
 
 /// The compositor's state (the part a [`Ctl`] gives the policy access to).
 pub struct State {
+    /// Page transitions on (the simulator's default is off, so a test sees a page at once).
+    pub(crate) animate: bool,
     pub(crate) screen: (i32, i32),
     pub(crate) sessions: Vec<Option<Session>>,
     /// Bottom to top.
@@ -249,8 +298,14 @@ pub struct Server {
 }
 
 impl Server {
+    /// Turn page transitions on or off (the OS turns them on; the simulator starts with them off).
+    pub fn set_animations(&mut self, on: bool) {
+        self.st.animate = on;
+    }
+
     pub fn new(screen_w: i32, screen_h: i32, policy: Box<dyn Policy>) -> Server {
         let mut st = State {
+            animate: false,
             screen: (screen_w, screen_h),
             sessions: Vec::new(),
             windows: Vec::new(),
@@ -349,10 +404,28 @@ impl Server {
     /// Pass what the window manager wants done to the desktop role (`eclipsed`): EXEC and RELOAD events; switching off is the
     /// compositor's own (it holds the power right). Requests wait (a few) until the desktop role has connected.
     pub(crate) fn deliver_agent(&mut self, host: &mut dyn Host) {
+        let mut refused: Vec<&'static str> = Vec::new();
         for r in self.policy.take_agent_requests() {
-            if r == policy::AgentRequest::Exit {
-                host.power(0);
-                continue;
+            match r {
+                policy::AgentRequest::Exit => {
+                    if host.power(0) < 0 {
+                        refused.push("Shutting down is not allowed here");
+                    }
+                    continue;
+                }
+                policy::AgentRequest::Logout => {
+                    if !host.logout() {
+                        refused.push("There is no session to log out of");
+                    }
+                    continue;
+                }
+                policy::AgentRequest::SwitchUser => {
+                    if !host.switch_user() {
+                        refused.push("There is no other login to switch to");
+                    }
+                    continue;
+                }
+                _ => {}
             }
             if let policy::AgentRequest::Exec(id) = r {
                 // (the shell starts programs itself: the loop that owns the program manager's endpoint takes these)
@@ -364,6 +437,10 @@ impl Server {
             if self.st.agent_queue.len() < 16 {
                 self.st.agent_queue.push(r);
             }
+        }
+        for text in refused {
+            let mut c = Ctl { st: &mut self.st, host };
+            self.policy.launch_result(&mut c, "", false, text);
         }
         let Some(sess) = self.st.sessions.iter().position(|s| s.as_ref().is_some_and(|s| s.role == eclipse_proto::role::DESKTOP)) else { return };
         for r in core::mem::take(&mut self.st.agent_queue) {
@@ -391,7 +468,31 @@ impl Server {
             self.end_session(host, i);
         }
         let now = host.now_ms();
+        self.step_fx(now);
         self.with_policy(host, |p, c| p.tick(c, now));
+    }
+
+    /// Advance the page transitions: start the ones whose window is now drawn, repaint the moving ones, finish the ones that are done.
+    fn step_fx(&mut self, now: u64) {
+        let mut damage = Vec::new();
+        for w in self.st.windows.iter_mut() {
+            let Some(mut fx) = w.fx else { continue };
+            if fx.start.is_none() && w.visible() {
+                fx.start = Some(now);
+            }
+            if fx.start.is_some_and(|s| now.saturating_sub(s) >= fx.ms()) {
+                if fx.out {
+                    w.hidden = true;
+                }
+                w.fx = None;
+            } else {
+                w.fx = Some(fx);
+            }
+            damage.push(w.outer);
+        }
+        for r in damage {
+            self.st.damage.add(r);
+        }
     }
 
     pub(crate) fn end_session(&mut self, host: &mut dyn Host, i: usize) {

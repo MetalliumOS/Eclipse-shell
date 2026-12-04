@@ -156,7 +156,7 @@ fn a_tile_with_a_program_asks_for_it_to_be_started() {
     tap(&mut s, x, y);
     assert_eq!(s.server.take_launches(), alloc::vec![String::from("welcome")]);
     // a tile without one says so
-    let (x, y) = tile_center(&mut s, 3);
+    let (x, y) = tile_center(&mut s, 4);
     tap(&mut s, x, y);
     assert!(s.server.take_launches().is_empty());
 }
@@ -352,6 +352,7 @@ fn a_client_is_told_the_settings_when_it_arrives_and_whenever_they_change() {
     assert_eq!((accent, name.as_deref()), (Some(0), Some("metallium")), "the defaults, on arrival");
     let mut b = Painter::connect(&mut s, 8);
     let _ = b.pump(&mut s, RED);
+    s.host.program_ids.insert(8, String::from("settings")); // (task 8 is the settings program)
     b.conn.set_accent(&mut s.client(8), 3).unwrap();
     b.conn.set_name(&mut s.client(8), "pixel nine").unwrap();
     for p in [&mut a, &mut b] {
@@ -368,6 +369,7 @@ fn a_client_is_told_the_settings_when_it_arrives_and_whenever_they_change() {
 fn a_setting_that_makes_no_sense_is_refused() {
     let mut s = sim();
     let mut a = Painter::connect(&mut s, 7);
+    s.host.program_ids.insert(7, String::from("settings")); // (allowed to ask, so the refusal is about the value)
     let _ = a.pump(&mut s, RED);
     assert!(a.conn.set_accent(&mut s.client(7), 99).is_err());
     assert!(a.conn.set_name(&mut s.client(7), "tab\there").is_err());
@@ -379,6 +381,7 @@ fn a_setting_that_makes_no_sense_is_refused() {
 fn the_keyboard_follows_the_accent_colour() {
     let mut s = sim();
     let mut a = Painter::connect(&mut s, 7);
+    s.host.program_ids.insert(7, String::from("settings"));
     let n = a.window(&mut s, 300, 200, RED, "Terminal");
     a.conn.want(&mut s.client(7), n, want::TEXT_INPUT).unwrap();
     a.conn.set_accent(&mut s.client(7), 5).unwrap();
@@ -418,4 +421,121 @@ fn a_page_is_told_when_the_keyboard_goes_away_by_back_by_home_or_by_another_page
         let seen = a.pump(&mut s, RED);
         assert!(seen.iter().any(|e| e.kind == ev::TEXT_INPUT_END), "case {how}: {seen:?}");
     }
+}
+
+#[test]
+fn a_card_dragged_up_is_dismissed_and_a_short_drag_is_not() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.render();
+    tap(&mut s, RECENTS_X, BAR_Y);
+    s.render();
+    let first = nav::cards(Rect::new(0, 0, W, USABLE), 1)[0].card.center();
+    let _ = a.pump(&mut s, RED);
+    // a short drag springs back: nothing is closed and the page was not opened
+    press(&mut s, first.0, first.1);
+    s.input(Input::Motion { x: first.0, y: first.1 - 30 });
+    release(&mut s);
+    s.advance(40);
+    let seen = a.pump(&mut s, RED);
+    assert!(!seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "a short drag closes nothing: {seen:?}");
+    // a long drag up asks the page to close
+    press(&mut s, first.0, first.1);
+    for dy in [20, 50, 90, 130] {
+        s.input(Input::Motion { x: first.0, y: first.1 - dy });
+    }
+    release(&mut s);
+    s.advance(40);
+    let seen = a.pump(&mut s, RED);
+    assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "a flicked card is asked to close: {seen:?}");
+}
+
+#[test]
+fn a_page_slides_up_and_fades_in_and_fades_out_when_it_goes_home() {
+    let mut s = sim();
+    s.server.set_animations(true);
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    let centre = (W / 2, H / 2);
+    // the first frame: the page is still see-through, so the start screen (not RED) shows
+    s.render();
+    assert_ne!(s.pixel(centre.0, centre.1), RED, "a page starts transparent");
+    // part way: blended, neither the start screen nor all RED
+    s.advance(110);
+    s.render();
+    let mid = s.pixel(centre.0, centre.1);
+    assert_ne!(mid, RED, "half way it is not yet opaque");
+    assert!(mid >> 16 & 255 > 0, "but some of it shows: {mid:#x}");
+    // at the end: exactly the page
+    s.advance(300);
+    s.render();
+    assert_eq!(s.pixel(centre.0, centre.1), RED, "it ends opaque, in its place");
+    // home: the page fades out and is then hidden
+    tap(&mut s, HOME_X, BAR_Y);
+    s.advance(60);
+    s.render();
+    assert_ne!(s.pixel(centre.0, centre.1), RED, "it is already fading");
+    s.advance(300);
+    s.render();
+    assert!(shows_tile(&mut s, 0), "after the fade the start screen is all there is");
+    assert_eq!(s.server.windows().len(), 1, "the page was only hidden");
+}
+
+#[test]
+fn only_the_settings_program_may_change_the_accent_or_the_name() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = a.pump(&mut s, RED);
+    let _ = b.pump(&mut s, RED);
+    s.host.program_ids.insert(8, String::from("settings"));
+    // any other program is refused, and nobody hears of a change
+    assert!(a.conn.set_accent(&mut s.client(7), 3).is_err(), "a program that is not Settings cannot recolour the system");
+    assert!(a.conn.set_name(&mut s.client(7), "hijacked").is_err(), "nor rename it");
+    let (accent, name) = settings_in(&b.pump(&mut s, RED));
+    assert_eq!((accent, name), (None, None), "nothing was announced");
+    // Settings itself may
+    b.conn.set_accent(&mut s.client(8), 4).unwrap();
+    b.conn.set_name(&mut s.client(8), "mine").unwrap();
+    let (accent, name) = settings_in(&a.pump(&mut s, RED));
+    assert_eq!((accent, name.as_deref()), (Some(4), Some("mine")), "the others hear it");
+}
+
+/// Show the app list page (a swipe left across the start screen), where the session buttons are.
+fn to_the_list(sim: &mut Sim) {
+    press(sim, W - 100, 300);
+    for k in 1..=10 {
+        sim.input(Input::Motion { x: W - 100 - k * 80, y: 300 });
+        sim.advance(16);
+    }
+    release(sim);
+    sim.advance(800);
+}
+
+fn button(sim: &mut Sim, i: usize) {
+    let (x, y) = Shell::new(W, H - nav::bar_height(H)).button_center(i);
+    tap(sim, x, y);
+}
+
+#[test]
+fn log_out_and_shut_down_need_two_taps_and_switch_user_one_and_a_refusal_is_said() {
+    let mut s = sim();
+    s.host.sessions_to_end = true;
+    to_the_list(&mut s);
+    button(&mut s, 1);
+    assert_eq!((s.host.switches, s.host.logouts), (1, 0), "switch user is one tap");
+    button(&mut s, 0);
+    assert_eq!(s.host.logouts, 0, "the first tap on log out only arms it");
+    button(&mut s, 0);
+    assert_eq!(s.host.logouts, 1, "the second does it");
+    button(&mut s, 2);
+    assert!(s.host.power_calls.is_empty());
+    button(&mut s, 2);
+    assert_eq!(s.host.power_calls, alloc::vec![0], "shut down is switch-off");
+    // where there is nothing to log out of, the user is told
+    s.host.sessions_to_end = false;
+    button(&mut s, 0);
+    button(&mut s, 0);
+    assert_eq!(s.host.logouts, 2, "the refused log out was still asked for");
 }

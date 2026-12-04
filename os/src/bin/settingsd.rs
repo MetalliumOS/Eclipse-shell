@@ -15,7 +15,9 @@ mod store;
 program!("settingsd", |_c| {
     let mut t = OsTransport::default();
     let Ok(mut conn) = Connection::connect(&mut t) else {
-        println!("[settingsd] no display endpoint: is `permission = display` in the manifest?");
+        println!("[settingsd] no display endpoint yet (the console gives the manager its own a moment after login): trying again");
+        // (the manager restarts an ability that fails; a pause keeps its three tries within a few seconds, not a few milliseconds)
+        metallium_programs::sleep(700);
         return 1;
     };
     let accent = store::load_accent();

@@ -40,7 +40,15 @@ impl Server {
                 OK
             }
             op::CREATE => self.create(host, sess, num, w[1], w[2]),
-            op::SET_SETTING => self.set_setting(host, arg, w),
+            op::SET_SETTING => {
+                // only the settings program (as the program manager names it) may change what every program shows
+                if let Some(id) = self.policy.settings_authority() {
+                    if !host.is_program(sender, id) {
+                        return err(p::E_PERM);
+                    }
+                }
+                self.set_setting(host, arg, w)
+            }
             op::GL_RELOAD => {
                 // anyone may ask: it only makes the desktop role read the user's own file again
                 self.st.agent_queue.push(crate::AgentRequest::Reload);
@@ -280,6 +288,7 @@ impl Server {
             state: 0,
             cursor: p::cursor::ARROW,
             frame_wanted: false,
+            fx: None,
         });
         self.with_policy(host, |pol, c| pol.created(c, id));
         // a window the policy did not place gets what it asked for, centred

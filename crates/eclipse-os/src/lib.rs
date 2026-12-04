@@ -21,6 +21,8 @@ const WAKE_WORD: u64 = 33;
 const SHM_CREATE: u64 = 37;
 const SHM_INFO: u64 = 38;
 const POWER: u64 = 42;
+/// `INPUT_SWITCH` of the input driver (metallium-os `proto.rs`; defined here because the host build uses an older copy of that crate).
+const INPUT_SWITCH: u64 = 75;
 const E_AGAIN: i64 = -10;
 /// What a program gets on its session page and pools: map and write, not the right to pass them on.
 const R_MAP_WRITE: u64 = 8 | 16;
@@ -47,11 +49,16 @@ pub struct OsHost {
     objects: Vec<Option<Mapping>>,
     /// The right to switch the machine off or restart it (`R_POWER`), if the screen task was given one.
     pub power: Option<u64>,
+    /// The input driver's endpoint (for `switch_user`), and whether the user asked to log out (the desktop is to return).
+    input: u64,
+    pub logout_asked: bool,
+    /// A send capability to the program manager's control endpoint (0: none), for [`Host::is_program`].
+    pub control: u64,
 }
 
 impl OsHost {
-    pub fn new(power: Option<u64>) -> OsHost {
-        OsHost { objects: Vec::new(), power }
+    pub fn new(power: Option<u64>, control: u64, input: u64) -> OsHost {
+        OsHost { objects: Vec::new(), power, control, input, logout_asked: false }
     }
 }
 
@@ -122,6 +129,21 @@ impl Host for OsHost {
         }
     }
 
+    fn is_program(&self, task: Task, id: &str) -> bool {
+        // the manager lists each running ability of a program with its task (STATE: bits 32.. of the second reply word; 0 if it is not running): the caller is the
+        // program if it belongs to the same program as one of those tasks
+        if self.control == 0 {
+            return false;
+        }
+        let mine = self.program_of(task);
+        (0..MAX_ABILITIES).any(|ab| {
+            // STATE: [status, state | restarts << 8 | running << 24 | permissions off << 25 | the ability's task << 32, last exit]
+            let r = ask_all(self.control, OP_STATE | ab << 8, id);
+            let task = (r[1] >> 32) as Task;
+            r[0] == 0 && task != 0 && self.program_of(task) == mine
+        })
+    }
+
     fn task_alive(&self, task: Task) -> bool {
         // SYSINFO page 3: state 0 = free, 7 = dead
         let r = svc(SYSINFO, 3, task as u64, 0, 0, 0);
@@ -134,6 +156,18 @@ impl Host for OsHost {
 
     fn attention(&mut self) {
         metallium_driver_rt::println!("[eclipse] attention key");
+    }
+
+    fn logout(&mut self) -> bool {
+        // (only where the session service runs; the screen task ends the session itself once the desktop has returned: `run` stops when this is set)
+        let sessions = svc(SYSINFO, 2, 0, 0, 0, 0)[1] != 0;
+        self.logout_asked |= sessions;
+        sessions
+    }
+
+    fn switch_user(&mut self) -> bool {
+        let (st, r) = call(self.input, [INPUT_SWITCH, 0, 0]);
+        st == 0 && r[0] == 0
     }
 
     fn power(&mut self, what: u32) -> i64 {
@@ -191,12 +225,13 @@ impl Os {
         // `run` does not return).
         let fb: &'static mut [u32] = unsafe { words(va(cfg.fb_handle), (w * h) as usize) };
         let mut server = Server::new(w, h, make_policy(w, h));
+        server.set_animations(true);
         server.set_limits(os_limits());
         if let Some(m) = cfg.manager {
             server.set_manager(m);
         }
         metallium_driver_rt::println!("[eclipse] up: {w} x {h}");
-        Os { server, host: OsHost::new(cfg.power), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3] }
+        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3] }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.
@@ -275,10 +310,10 @@ impl Os {
     }
 }
 
-/// The screen task as EclipseWM: never returns.
-pub fn run(cfg: Config, make_policy: impl FnOnce(i32, i32) -> Box<dyn Policy>) -> ! {
+/// The screen task as EclipseWM: returns only when the user logs out (the caller ends the session and goes back to the login).
+pub fn run(cfg: Config, make_policy: impl FnOnce(i32, i32) -> Box<dyn Policy>) {
     let mut os = Os::new(cfg, make_policy);
-    loop {
+    while !os.host.logout_asked {
         let busy = os.step();
         os.pause(busy);
     }
@@ -313,17 +348,25 @@ fn present(gpu: u64, rects: &[Rect]) {
 // ---- starting programs: the program manager's control protocol (metallium-os docs/PROGRAMS.md): w0 = op | ability << 8, w1 and w2 = the program id (up to 16 bytes) ----
 const OP_INSTALL: u64 = 1;
 const OP_START: u64 = 3;
+const OP_STATE: u64 = 5;
+/// A program has at most 8 abilities.
+const MAX_ABILITIES: u64 = 8;
 const E_NOAPP: u64 = 1;
 const E_STATE: u64 = 3; // already running
 
 fn ask(control: u64, op: u64, id: &str) -> u64 {
+    ask_all(control, op, id)[0]
+}
+
+/// The whole reply: the status, then the two words that go with it.
+fn ask_all(control: u64, op: u64, id: &str) -> [u64; 3] {
     let mut b = [0u8; 16];
     let n = id.len().min(16);
     b[..n].copy_from_slice(&id.as_bytes()[..n]);
     let (a, c) = (u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap()));
     match call(control, [op, a, c]) {
-        (0, r) => r[0],
-        (e, _) => 1000 + (-e) as u64, // the call itself failed
+        (0, r) => r,
+        (e, _) => [1000 + (-e) as u64, 0, 0], // the call itself failed
     }
 }
 

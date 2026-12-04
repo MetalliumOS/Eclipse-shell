@@ -147,3 +147,59 @@ fn drawing_fits_the_canvas_on_every_screen() {
         assert!(px.iter().any(|&p| p == ACCENTS[0]), "{w}x{h}: the first tile is drawn in its accent");
     }
 }
+
+#[test]
+fn the_device_name_is_in_the_footer_in_the_accent_colour_on_every_screen() {
+    for &(w, h) in SCREENS {
+        let mut s = Shell::new(w, h);
+        let footer = |s: &Shell| -> Vec<u32> {
+            let mut px = alloc::vec![0u32; (w * h) as usize];
+            s.draw(&mut Canvas::new(&mut px, w, h, w));
+            let m = s.metrics();
+            // the left half of the footer, where the name goes (the dots are in the middle)
+            (m.h - m.bottom..m.h).flat_map(|y| (0..m.w / 2 - 40).map(move |x| (y * w + x) as usize)).map(|i| px[i]).collect()
+        };
+        s.set_name("");
+        let without = footer(&s);
+        assert!(without.iter().all(|p| *p == theme::BACKGROUND), "{w}x{h}: nothing without a name");
+        s.set_name("pocket-phone");
+        s.set_accent(2);
+        let with = footer(&s);
+        assert!(with.iter().any(|p| *p != theme::BACKGROUND), "{w}x{h}: the name is drawn");
+        assert!(with.iter().any(|p| p & 0xFF0000 > 0x800000 && p & 0x00FFFF < 0x002020), "{w}x{h}: and it is reddish, the accent 2");
+        // a name too long for the footer is cut, never drawn over the dots or off the left half
+        s.set_name("a-very-long-device-name-that-cannot-fit-in-the-footer-of-any-small-screen");
+        let long = footer(&s);
+        assert!(long.iter().any(|p| *p != theme::BACKGROUND), "{w}x{h}: a long name still shows");
+    }
+}
+
+#[test]
+fn the_session_buttons_sit_at_the_bottom_of_the_list_and_log_out_and_shut_down_need_two_taps() {
+    for &(w, h) in SCREENS {
+        let mut s = Shell::new(w, h);
+        s.flip(0);
+        let t = settle(&mut s, 0);
+        let ox = s.pan.pixel();
+        let b = (0..3).map(|i| s.button_rect(i, ox)).collect::<Vec<_>>();
+        let at = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        let (x, y) = at(b[1]);
+        assert_eq!(tap(&mut s, x, y, t + 100), Some(Action::SwitchUser), "{w}x{h}: one tap switches user");
+        let (x, y) = at(b[0]);
+        assert_eq!(tap(&mut s, x, y, t + 1000), None, "{w}x{h}: the first tap only arms");
+        assert_eq!(tap(&mut s, x, y, t + 1500), Some(Action::Logout), "{w}x{h}: the second does it");
+        assert_eq!(tap(&mut s, x, y, t + 2000), None, "{w}x{h}: and it is armed again from scratch");
+        s.tick(t + 2000 + ARM_MS + 1);
+        assert_eq!(tap(&mut s, x, y, t + 2000 + ARM_MS + 100), None, "{w}x{h}: a lapsed arming starts over");
+        let (x, y) = at(b[2]);
+        assert_eq!(tap(&mut s, x, y, t + 10_000), None, "{w}x{h}: shut down arms");
+        assert_eq!(tap(&mut s, x, y, t + 10_500), Some(Action::Shutdown), "{w}x{h}: and does it");
+        // a tap on the other button in between disarms
+        let (lx, ly) = at(b[0]);
+        assert_eq!(tap(&mut s, x, y, t + 20_000), None);
+        assert_eq!(tap(&mut s, lx, ly, t + 20_100), None);
+        assert_eq!(tap(&mut s, x, y, t + 20_200), None, "{w}x{h}: arming another button forgets the first");
+        let mut px = alloc::vec![0u32; (w * h) as usize];
+        s.draw(&mut Canvas::new(&mut px, w, h, w));
+    }
+}

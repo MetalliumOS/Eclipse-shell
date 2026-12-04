@@ -30,7 +30,7 @@ pub const APPS: &[App] = &[
     App { name: "Terminal", tile: TileSize::Wide, accent: 0, program: Some("terminal"), ability: 0 },
     App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome"), ability: 0 },
     App { name: "Settings", tile: TileSize::Medium, accent: 4, program: Some("settings"), ability: 1 },
-    App { name: "Files", tile: TileSize::Medium, accent: 6, program: None, ability: 0 },
+    App { name: "Files", tile: TileSize::Medium, accent: 6, program: Some("files"), ability: 0 },
     App { name: "Network", tile: TileSize::Small, accent: 2, program: None, ability: 0 },
     App { name: "Clock", tile: TileSize::Small, accent: 1, program: None, ability: 0 },
     App { name: "Store", tile: TileSize::Medium, accent: 5, program: None, ability: 0 },
@@ -48,7 +48,19 @@ pub fn accent(i: usize) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Launch(usize),
+    /// End this session (asked twice: the first tap arms it).
+    Logout,
+    /// Leave this session running and go to another login.
+    SwitchUser,
+    /// Switch the machine off (asked twice).
+    Shutdown,
 }
+
+/// The session buttons along the bottom of the app list, left to right.
+pub const SESSION_BUTTONS: [(&str, Action); 3] = [("Log out", Action::Logout), ("Switch user", Action::SwitchUser), ("Shut down", Action::Shutdown)];
+
+/// How long the first tap on Log out or Shut down stays armed (ms).
+const ARM_MS: u32 = 3000;
 
 /// How long a status line stays (ms).
 const TOAST_MS: u32 = 3500;
@@ -69,6 +81,10 @@ pub struct Shell {
     toast: Option<(String, u32)>,
     /// The user's accent colour (an index into the palette).
     accent_index: usize,
+    /// The device name, shown in the footer of the start screen.
+    name: String,
+    /// A session button tapped once, waiting for the second tap, and when it lapses.
+    armed: Option<(Action, u32)>,
 }
 
 impl Shell {
@@ -81,7 +97,7 @@ impl Shell {
         Shell {
             pan: Scroller::new(2 * m.w, m.w, m.w),
             start: Scroller::new(m.top + grid_rows * pitch + m.bottom, m.h, 0),
-            list: Scroller::new(m.top + APPS.len() as i32 * m.row + m.bottom, m.h, 0),
+            list: Scroller::new(m.top + APPS.len() as i32 * m.row + m.bottom + m.row, m.h, 0),
             rec: Recognizer::new(),
             axis: None,
             cells,
@@ -89,6 +105,8 @@ impl Shell {
             running: alloc::vec![false; APPS.len()],
             toast: None,
             accent_index: 0,
+            name: String::from("metallium"),
+            armed: None,
             m,
         }
     }
@@ -125,6 +143,11 @@ impl Shell {
     /// The user's accent colour changed.
     pub fn set_accent(&mut self, index: usize) {
         self.accent_index = index % ACCENTS.len();
+    }
+
+    /// The device name changed.
+    pub fn set_name(&mut self, name: &str) {
+        self.name = String::from(name);
     }
 
     /// The tile that starts program `id`, or the tile named `name`.
@@ -183,7 +206,21 @@ impl Shell {
                 }
                 None
             }
-            Gesture::Tap { x, y } => self.tap(x.round(), y.round()),
+            Gesture::Tap { x, y } => {
+                let action = self.tap(x.round(), y.round())?;
+                if !matches!(action, Action::Logout | Action::Shutdown) {
+                    self.armed = None;
+                    return Some(action);
+                }
+                // the first tap arms the button, the second (within a few seconds) does it
+                if matches!(self.armed, Some((a, until)) if a == action && now < until) {
+                    self.armed = None;
+                    Some(action)
+                } else {
+                    self.armed = Some((action, now + ARM_MS));
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -195,7 +232,11 @@ impl Shell {
         if gone {
             self.toast = None;
         }
-        moved || gone
+        let lapsed = matches!(self.armed, Some((_, until)) if now >= until);
+        if lapsed {
+            self.armed = None;
+        }
+        moved || gone || lapsed
     }
 
     fn tap(&self, x: i32, y: i32) -> Option<Action> {
@@ -203,11 +244,35 @@ impl Shell {
         match self.page() {
             0 => (0..APPS.len()).find(|&i| self.tile_rect(i, ox).contains(x, y)).map(Action::Launch),
             _ => {
+                if let Some(i) = self.button_at(x, y, ox) {
+                    return Some(SESSION_BUTTONS[i].1);
+                }
                 let row = (y - self.m.top - self.list.pixel()).div_euclid(self.m.row);
-                let on_list = (0..APPS.len() as i32).contains(&row) && y >= self.m.top && x >= self.m.w + ox + self.m.margin;
+                let on_list = (0..APPS.len() as i32).contains(&row) && y >= self.m.top && y < self.bar().y && x >= self.m.w + ox + self.m.margin;
                 on_list.then_some(Action::Launch(row as usize))
             }
         }
+    }
+
+    /// The strip of session buttons, pinned above the footer of the app list page.
+    fn bar(&self) -> Rect {
+        Rect::new(0, self.m.h - self.m.bottom - self.m.row, self.m.w, self.m.row)
+    }
+
+    fn button_rect(&self, i: usize, ox: i32) -> Rect {
+        let b = self.bar();
+        let w = b.w / SESSION_BUTTONS.len() as i32;
+        Rect::new(b.x + self.m.w + ox + i as i32 * w, b.y, w, b.h)
+    }
+
+    /// The middle of session button `i` while the list page is showing.
+    pub fn button_center(&self, i: usize) -> (i32, i32) {
+        let r = self.button_rect(i, -self.m.w);
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    fn button_at(&self, x: i32, y: i32, ox: i32) -> Option<usize> {
+        (0..SESSION_BUTTONS.len()).find(|&i| self.button_rect(i, ox).contains(x, y))
     }
 
     fn tile_rect(&self, i: usize, ox: i32) -> Rect {
@@ -245,12 +310,35 @@ impl Shell {
                 eclipse_ui::fonts::text_at(c, m.margin + lx + icon + m.margin / 2, y + m.row / 2, f.title, theme::FOREGROUND, app.name);
             }
         }
+        // the session buttons, pinned at the bottom of the list page: the first tap on Log out or Shut down arms it
+        if lx < m.w {
+            let b = self.bar();
+            c.fill(Rect::new(lx, b.y, b.w, b.h), theme::BACKGROUND);
+            c.fill(Rect::new(lx, b.y, b.w, 1), 0x404040);
+            for (i, (label, action)) in SESSION_BUTTONS.iter().enumerate() {
+                let r = self.button_rect(i, ox);
+                let armed = matches!(self.armed, Some((a, _)) if a == *action);
+                if armed {
+                    c.fill(Rect::new(r.x + 4, r.y + 6, r.w - 8, r.h - 12), ACCENTS[self.accent_index]);
+                }
+                let text = if armed { "Tap again" } else { *label };
+                let tw = f.body.width(text);
+                eclipse_ui::fonts::text_at(c, r.x + (r.w - tw) / 2, r.y + r.h / 2, f.body, theme::FOREGROUND, text);
+            }
+        }
         // the footer: a strip the tiles scroll under, with the page dots
         c.fill(Rect::new(0, m.h - m.bottom, m.w, m.bottom), theme::BACKGROUND);
         for k in 0..2 {
             let on = k == self.page();
             let d = (m.bottom / 5).max(6);
             c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { ACCENTS[self.accent_index] } else { 0x404040 });
+        }
+        // the device name, in the accent colour, at the left of the footer (only on the start screen: it slides away with the page)
+        if ox > -m.w / 2 && !self.name.is_empty() {
+            let max = m.w / 2 - d_half(m) - m.margin;
+            let n = f.small.fit(&self.name, max.max(0));
+            let shown: String = self.name.chars().take(n).collect();
+            eclipse_ui::fonts::text_at(c, m.margin + ox, m.h - m.bottom / 2, f.small, ACCENTS[self.accent_index], &shown);
         }
         // the status line
         if let Some((text, _)) = &self.toast {
@@ -267,6 +355,11 @@ impl Shell {
 }
 
 /// A pointer event for the recogniser from the boot crate's decoded input.
+/// Half the width of the page dots, so the device name stops short of them.
+fn d_half(m: &Metrics) -> i32 {
+    (m.bottom / 5).max(6) * 3 / 2
+}
+
 pub fn pointer(x: i32, y: i32, phase: Phase, now: u32) -> Pointer {
     let down = matches!(phase, Phase::Down | Phase::Move);
     Pointer {

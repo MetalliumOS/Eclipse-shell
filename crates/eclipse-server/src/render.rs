@@ -89,17 +89,23 @@ impl Server {
         }
         let focus = self.st.focus;
         let look = self.st.look;
+        let now = host.now_ms();
         for w in self.st.windows.iter().filter(|w| w.visible() && w.outer.overlaps(&clip)) {
+            // a window in transition: how opaque, and how far below its place (a transition that has not started is at its first frame)
+            let (alpha, dy) = w.fx.map_or((255, 0), |fx| fx.look(now, w.outer.h));
             let border = if focus == Some(w.id) { look.active_border } else { look.inactive_border };
             let pool = w.shown.and_then(|b| self.st.pool_shm(w.sess, b.pool));
-            draw_window(host, fb, stride, clip, w, pool, border, look.background);
+            draw_window(host, fb, stride, clip, w, pool, border, look.background, alpha, dy);
         }
         self.policy.paint_overlay(fb, stride, clip);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, border: u32, background: u32) {
+fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, border: u32, background: u32, alpha: u32, dy: i32) {
+    if alpha < 255 || dy != 0 {
+        return draw_window_fx(host, fb, stride, clip, w, pool, alpha, dy);
+    }
     let client = w.client_rect();
     // the border: the outer rectangle less the client area, as four bands
     let o = w.outer;
@@ -143,6 +149,30 @@ fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: 
         match px.get(src..src + n) {
             Some(s) => fb[dst..dst + n].copy_from_slice(s),
             None => fb[dst..dst + n].fill(background),
+        }
+    }
+}
+
+/// A window in transition: its client area `dy` pixels lower and blended over what is already on the screen with opacity `alpha` (0..=255).
+/// (No border: pages have none.)
+#[allow(clippy::too_many_arguments)]
+fn draw_window_fx(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, alpha: u32, dy: i32) {
+    let client = w.client_rect();
+    let Some(buf) = w.shown else { return };
+    let Some(px) = pool.and_then(|s| host.shm(s)) else { return };
+    let (bw, bh) = (buf.w as i32, buf.h as i32);
+    let base = buf.offset as usize * 1024 + w.front as usize * buf.w as usize * buf.h as usize;
+    let moved = Rect::new(client.x, client.y + dy, bw.min(client.w), bh.min(client.h));
+    let area = intersect(&moved, &clip);
+    let inv = 255 - alpha;
+    for y in area.y..area.bottom() {
+        let src = base + ((y - moved.y) * bw + (area.x - moved.x)) as usize;
+        let dst = (y * stride + area.x) as usize;
+        let n = area.w as usize;
+        let Some(s) = px.get(src..src + n) else { continue };
+        for (d, &c) in fb[dst..dst + n].iter_mut().zip(s) {
+            let (r, g, b) = (((c >> 16) & 255) * alpha + ((*d >> 16) & 255) * inv, ((c >> 8) & 255) * alpha + ((*d >> 8) & 255) * inv, (c & 255) * alpha + (*d & 255) * inv);
+            *d = (c & 0xFF00_0000) | ((r / 255) << 16) | ((g / 255) << 8) | (b / 255);
         }
     }
 }

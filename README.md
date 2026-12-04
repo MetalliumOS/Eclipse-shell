@@ -12,13 +12,13 @@ It uses [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), which must 
 | `metallium-desktop-boot` | The desktop contract (`docs/DESKTOP-INTERFACE.md` in Metallium-OS) |
 | `os/` | Programs: `welcome` (a first page), `settings` (device name, accent colour, About: kept in its own data directory, applied system-wide at login by its background ability `settingsd` and on every change through the compositor's SETTING events) and `terminal` (a full-screen command page: `ls`, `cat`, `cd`, `mkdir`, `rm`, ...; `permission = display` + `files`) |
 
-**Pages.** A program with `permission = display` opens a window with `eclipse-client`; the shell makes it fill the screen. Windows stack; the top one is shown. Home key, the Super key or a swipe up from the bottom edge goes home (pages keep running); Back (Esc) asks the top page to close; a tile whose program already has a page brings it back. Dialogs open centred over their page.
+**Pages.** A program with `permission = display` opens a window with `eclipse-client`; the shell makes it fill the screen. Windows stack; the top one is shown. Home key, the Super key or a swipe up from the bottom edge goes home (pages keep running; a page slides up and fades in, and fades out when it goes home); Back (Esc) asks the top page to close; a tile whose program already has a page brings it back. Dialogs open centred over their page.
 
 ```sh
 cargo test
 cd ../metallium-os && make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
 ```
 
-Not done yet: a task switcher, page transitions, live tiles, app bar, action centre, dual-screen pages, tiles for the other programs.
+Not done yet: live tiles, app bar, action centre, dual-screen pages, tiles for the other programs.
 
 License: Apache-2.0 OR MIT.

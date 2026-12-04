@@ -17,10 +17,16 @@ pub struct SimHost {
     programs: BTreeMap<Task, Program>,
     dead: Vec<Task>,
     pub now: u64,
+    /// Program → the id the program manager would give it (`Host::is_program`).
+    pub program_ids: BTreeMap<Program, String>,
     pub attentions: u32,
     pub wakes: u32,
     /// `POWER` calls (0 off, 1 restart).
     pub power_calls: Vec<u32>,
+    /// `logout` and `switch_user` calls, and whether the host lets them work.
+    pub logouts: u32,
+    pub switches: u32,
+    pub sessions_to_end: bool,
 }
 
 impl SimHost {
@@ -73,6 +79,9 @@ impl Host for SimHost {
     fn program_of(&self, task: Task) -> Program {
         self.programs.get(&task).copied().unwrap_or(task)
     }
+    fn is_program(&self, task: Task, id: &str) -> bool {
+        self.program_ids.get(&self.program_of(task)).is_some_and(|p| p == id)
+    }
     fn task_alive(&self, task: Task) -> bool {
         !self.dead.contains(&task)
     }
@@ -85,6 +94,14 @@ impl Host for SimHost {
     fn power(&mut self, what: u32) -> i64 {
         self.power_calls.push(what);
         0
+    }
+    fn logout(&mut self) -> bool {
+        self.logouts += 1;
+        self.sessions_to_end
+    }
+    fn switch_user(&mut self) -> bool {
+        self.switches += 1;
+        self.sessions_to_end
     }
 }
 

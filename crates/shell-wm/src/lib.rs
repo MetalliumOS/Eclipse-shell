@@ -31,6 +31,9 @@ pub mod keys {
 
 /// How far up (pixels) the swipe must go.
 const SWIPE: i32 = 64;
+/// How far up a recents card must be dragged to be dismissed, and how little still counts as a tap.
+const CARD_SWIPE: i32 = 80;
+const SLOP: i32 = 12;
 
 pub struct PagePolicy {
     shell: Shell,
@@ -47,6 +50,8 @@ pub struct PagePolicy {
     pressed: Option<Button>,
     /// The recents view is shown (only while home is).
     recents: bool,
+    /// A press on a recents card: its index, where it began (y) and how far up it has been dragged (pixels, 0 or more). It is a tap until it moves.
+    card_drag: Option<(usize, i32, i32)>,
     /// The pages' titles, for the recents view (which is drawn without a `Ctl`).
     titles: Vec<(WinId, String)>,
     /// The on-screen keyboard is up (a page asked for text input), its layer, and the key the pointer is on.
@@ -63,7 +68,7 @@ impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
         let nav = Nav::new(w, h);
         let u = nav.usable();
-        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
+        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, card_drag: None, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
     }
 
     pub fn at_home(&self) -> bool {
@@ -119,13 +124,32 @@ impl PagePolicy {
         c.damage(s);
     }
 
-    /// Show `id` on top of everything: the other pages are hidden, it has the keyboard.
+    /// Show `id` on top of everything: the other pages are hidden, it has the keyboard. The page slides up and fades in, and the page that was on top fades
+    /// out under it.
     fn show(&mut self, c: &mut Ctl<'_>, id: WinId) {
+        self.show_with(c, id, true);
+    }
+
+    fn show_with(&mut self, c: &mut Ctl<'_>, id: WinId, animate: bool) {
+        let was_top = if self.home { None } else { self.pages.last().copied() };
         if self.pages.last() != Some(&id) {
             self.set_keyboard(c, false);
         }
         for p in self.pages.clone() {
-            c.set_hidden(p, p != id);
+            if p == id {
+                continue;
+            }
+            if animate && was_top == Some(p) {
+                c.vanish(p);
+            } else {
+                c.set_hidden(p, true);
+            }
+        }
+        // (a page that is already the visible top one is not animated again)
+        if animate && was_top != Some(id) {
+            c.appear(id);
+        } else {
+            c.set_hidden(id, false);
         }
         self.pages.retain(|p| *p != id);
         self.pages.push(id);
@@ -137,9 +161,18 @@ impl PagePolicy {
     }
 
     fn go_home(&mut self, c: &mut Ctl<'_>) {
+        self.go_home_with(c, true);
+    }
+
+    fn go_home_with(&mut self, c: &mut Ctl<'_>, animate: bool) {
+        let top = if self.home { None } else { self.pages.last().copied() };
         self.set_keyboard(c, false);
         for p in self.pages.clone() {
-            c.set_hidden(p, true);
+            if animate && top == Some(p) {
+                c.vanish(p);
+            } else {
+                c.set_hidden(p, true);
+            }
         }
         c.focus(None);
         self.home = true;
@@ -262,8 +295,9 @@ impl Policy for PagePolicy {
         self.mark_running(c);
         if was_top {
             match self.pages.last().copied() {
-                Some(below) => self.show(c, below),
-                None => self.go_home(c),
+                // (the page that closed is gone: the one below comes back at once)
+                Some(below) => self.show_with(c, below, false),
+                None => self.go_home_with(c, false),
             }
         }
         self.redraw(c);
@@ -278,10 +312,17 @@ impl Policy for PagePolicy {
         }
     }
 
+    fn settings_authority(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
     fn setting_changed(&mut self, c: &mut Ctl<'_>, key: u32) {
         if key == eclipse_proto::setting::ACCENT {
             self.accent = c.accent() as usize;
             self.shell.set_accent(self.accent);
+            self.redraw(c);
+        } else if key == eclipse_proto::setting::NAME {
+            self.shell.set_name(&c.device_name());
             self.redraw(c);
         }
     }
@@ -359,25 +400,36 @@ impl Policy for PagePolicy {
             }
         }
         if self.recents {
+            let titles = self.recent_pages();
+            let cards = nav::cards(self.nav.usable(), titles.len());
             if down {
-                let titles = self.recent_pages();
-                for (i, card) in nav::cards(self.nav.usable(), titles.len()).iter().enumerate() {
-                    if card.close.contains(x, y) {
-                        c.close(titles[i]);
-                        break;
-                    } else if card.card.contains(x, y) {
-                        self.show(c, titles[i]);
-                        break;
+                self.card_drag = cards.iter().position(|k| k.card.contains(x, y) && !k.close.contains(x, y)).map(|i| (i, y, 0));
+                if let Some(i) = cards.iter().position(|k| k.close.contains(x, y)) {
+                    c.close(titles[i]);
+                }
+            } else if let Some((i, _, up)) = self.card_drag.take() {
+                if up >= CARD_SWIPE {
+                    if let Some(&id) = titles.get(i) {
+                        c.close(id); // flicked away
+                    }
+                } else if up < SLOP {
+                    if let Some(&id) = titles.get(i) {
+                        self.show(c, id); // a tap
                     }
                 }
+                self.redraw(c); // (a short drag springs back)
             }
             return true;
         }
         if self.home {
             self.down = down;
             let phase = if down { Phase::Down } else { Phase::Up };
-            if let Some(Action::Launch(i)) = self.shell.pointer(&shell_core::pointer(x, y, phase, now), now) {
-                self.tapped(c, i);
+            match self.shell.pointer(&shell_core::pointer(x, y, phase, now), now) {
+                Some(Action::Launch(i)) => self.tapped(c, i),
+                Some(Action::Logout) => self.exec.push(AgentRequest::Logout),
+                Some(Action::SwitchUser) => self.exec.push(AgentRequest::SwitchUser),
+                Some(Action::Shutdown) => self.exec.push(AgentRequest::Exit),
+                None => {}
             }
             self.redraw(c);
             return true;
@@ -394,6 +446,10 @@ impl Policy for PagePolicy {
             return true;
         }
         if self.recents {
+            if let Some((_, y0, up)) = self.card_drag.as_mut() {
+                *up = (*y0 - y).max(0);
+                self.redraw(c);
+            }
             return true;
         }
         if self.home {
@@ -427,7 +483,8 @@ impl Policy for PagePolicy {
         if self.recents {
             let titles: Vec<String> = self.recent_pages().iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
             let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
-            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, &eclipse_ui::fonts::Fonts::for_metrics(m));
+            let lift = self.card_drag.map(|(i, _, up)| (i, up));
+            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
         } else {
             self.shell.draw(&mut canvas);
         }

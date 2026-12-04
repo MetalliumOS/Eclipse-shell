@@ -37,6 +37,10 @@ pub enum AgentRequest {
     Reload,
     /// Switch the machine off.
     Exit,
+    /// End this session (the screen task goes back to the login).
+    Logout,
+    /// Go to another login, leaving this session running.
+    SwitchUser,
 }
 
 /// The window manager. Every method has a default that does nothing, so a policy implements what it needs.
@@ -82,6 +86,11 @@ pub trait Policy {
     fn launch_result(&mut self, _c: &mut Ctl<'_>, _program: &str, _ok: bool, _text: &str) {}
     /// The desktop role told the compositor a program's id (for rules that match on it).
     fn program_named(&mut self, _program: Program, _name: &str) {}
+    /// Which program may change the system settings (the accent colour, the device name): its id, as the program manager knows it. `None`: any program with a
+    /// display connection may.
+    fn settings_authority(&self) -> Option<&'static str> {
+        None
+    }
     /// A system setting changed (`eclipse_proto::setting`): the policy reads the new value from the `Ctl`.
     fn setting_changed(&mut self, _c: &mut Ctl<'_>, _key: u32) {}
 }
@@ -113,6 +122,11 @@ impl Ctl<'_> {
     /// The accent colour's index.
     pub fn accent(&self) -> u32 {
         self.st.accent
+    }
+    /// The device name.
+    pub fn device_name(&self) -> String {
+        let (b, n) = eclipse_proto::setting::name_bytes(self.st.name);
+        String::from_utf8_lossy(&b[..n]).into_owned()
     }
     pub fn focused(&self) -> Option<WinId> {
         self.st.focus
@@ -177,8 +191,36 @@ impl Ctl<'_> {
         }
     }
 
+    /// Show a hidden (or new) page with a transition: it slides up a little while it fades in. Without animations it is just shown.
+    pub fn appear(&mut self, id: WinId) {
+        let animate = self.st.animate;
+        let Some(w) = self.st.win_mut(id) else { return };
+        w.hidden = false;
+        w.fx = animate.then_some(crate::Fx { out: false, start: None });
+        let o = w.outer;
+        self.st.damage.add(o);
+    }
+
+    /// Hide a page with a transition: it fades out, then is hidden. Without animations it is hidden at once.
+    pub fn vanish(&mut self, id: WinId) {
+        let animate = self.st.animate;
+        let Some(w) = self.st.win_mut(id) else { return };
+        if w.hidden {
+            return;
+        }
+        if animate && w.visible() {
+            w.fx = Some(crate::Fx { out: true, start: None });
+        } else {
+            w.hidden = true;
+            w.fx = None;
+        }
+        let o = w.outer;
+        self.st.damage.add(o);
+    }
+
     pub fn set_hidden(&mut self, id: WinId, hidden: bool) {
         let Some(w) = self.st.win_mut(id) else { return };
+        w.fx = None;
         if w.hidden != hidden {
             w.hidden = hidden;
             let o = w.outer;
