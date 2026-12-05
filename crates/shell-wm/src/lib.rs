@@ -54,6 +54,8 @@ pub struct PagePolicy {
     card_drag: Option<(usize, i32, i32)>,
     /// The pages' titles, for the recents view (which is drawn without a `Ctl`).
     titles: Vec<(WinId, String)>,
+    /// What each page looked like when the recents view was opened, for its card.
+    thumbs: Vec<(WinId, nav::Thumb)>,
     /// The on-screen keyboard is up (a page asked for text input), its layer, and the key the pointer is on.
     kbd: bool,
     kbd_state: osk::State,
@@ -68,7 +70,7 @@ impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
         let nav = Nav::new(w, h);
         let u = nav.usable();
-        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, card_drag: None, titles: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
+        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, card_drag: None, titles: Vec::new(), thumbs: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
     }
 
     pub fn at_home(&self) -> bool {
@@ -182,6 +184,16 @@ impl PagePolicy {
     }
 
     fn open_recents(&mut self, c: &mut Ctl<'_>) {
+        // (before the pages are put away: the pictures are their last frames)
+        let pages = self.recent_pages();
+        let cards = nav::cards(self.nav.usable(), pages.len());
+        self.thumbs.clear();
+        for (id, k) in pages.iter().zip(&cards) {
+            let (w, h) = (k.card.w as usize, k.card.h as usize);
+            if let Some(px) = c.thumbnail(*id, w, h) {
+                self.thumbs.push((*id, nav::Thumb { w, h, px }));
+            }
+        }
         self.go_home(c);
         self.recents = true;
         self.redraw(c);
@@ -213,10 +225,7 @@ impl PagePolicy {
         let area = self.kbd_area();
         match k {
             osk::Key::Shift if down => self.kbd_state.shift = !self.kbd_state.shift,
-            osk::Key::Layer if down => {
-                self.kbd_state.symbols = !self.kbd_state.symbols;
-                self.kbd_state.shift = false;
-            }
+            osk::Key::Layer | osk::Key::More if down => self.kbd_state.press(k),
             _ => {
                 if let (Some(top), Some((code, m, ch))) = (self.pages.last().copied(), osk::event_for(k)) {
                     let m = if matches!(k, osk::Key::Ch(_)) { m } else { 0 } & !mods::CAPS;
@@ -484,7 +493,8 @@ impl Policy for PagePolicy {
             let titles: Vec<String> = self.recent_pages().iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
             let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
             let lift = self.card_drag.map(|(i, _, up)| (i, up));
-            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
+            let thumbs: Vec<Option<&nav::Thumb>> = self.recent_pages().iter().map(|p| self.thumbs.iter().find(|(w, _)| w == p).map(|(_, t)| t)).collect();
+            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, &thumbs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
         } else {
             self.shell.draw(&mut canvas);
         }

@@ -282,7 +282,7 @@ fn keys_of_the_keyboard_reach_the_page_as_key_events_with_their_character() {
     // shift is one-shot: the next letter is a capital, then back to lower case
     let (x, y) = key_center(osk::State::default(), osk::Key::Shift);
     tap(&mut s, x, y);
-    let up = osk::State { shift: true, symbols: false };
+    let up = osk::State { shift: true, ..Default::default() };
     let (x, y) = key_center(up, osk::Key::Ch('A'));
     tap(&mut s, x, y);
     let seen = a.pump(&mut s, RED);
@@ -317,7 +317,7 @@ fn back_hides_the_keyboard_first_and_the_triangle_points_down_meanwhile() {
 fn every_key_of_every_layer_is_on_the_screen_and_none_overlap() {
     for (w, h) in [(540, 1170), (1024, 768), (360, 640), (2340, 1080)] {
         let area = Rect::new(0, 0, w, osk::height(w, h));
-        for st in [osk::State::default(), osk::State { shift: true, symbols: false }, osk::State { shift: false, symbols: true }] {
+        for st in [osk::State::default(), osk::State { shift: true, ..Default::default() }, osk::State { symbols: true, ..Default::default() }] {
             let keys = osk::layout(area, st);
             for (i, (r, k)) in keys.iter().enumerate() {
                 assert!(r.x >= 0 && r.right() <= w && r.y >= 0 && r.bottom() <= area.h, "{k:?} at {r:?} is off a {w}x{h} screen ({st:?})");

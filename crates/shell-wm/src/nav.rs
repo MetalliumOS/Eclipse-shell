@@ -98,26 +98,33 @@ pub struct Card {
     pub close: Rect,
 }
 
-/// Lay out `n` cards in the area `area`: a grid, two columns on a tall screen and three on a wide one, each card 4:3.
+/// Lay out `n` cards in the area `area`: a grid, two columns on a tall screen and three on a wide one, each card the shape of the page it shows (the area's), so the preview is the whole page.
 pub fn cards(area: Rect, n: usize) -> Vec<Card> {
     let cols = if area.w > area.h { 3 } else { 2 } as i32;
     let margin = (area.w / 24).max(12);
     let top = (area.w / 24).max(12);
     let w = (area.w - margin * (cols + 1)) / cols;
-    let h = w * 3 / 4;
+    let h = (w * area.h / area.w.max(1)).max(1);
     (0..n as i32)
         .map(|i| {
             let (col, row) = (i % cols, i / cols);
             let card = Rect::new(area.x + margin + col * (w + margin), area.y + top + row * (h + margin), w, h);
-            let s = (h / 5).max(28);
+            let s = (w / 6).max(28);
             Card { card, close: Rect::new(card.right() - s, card.y, s, s) }
         })
         .collect()
 }
 
-/// Draw the recents view: the running pages, newest first, as cards.
+/// A page's picture for its card: `w` x `h` pixels (the card's size when it was taken).
+pub struct Thumb {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u32>,
+}
+
+/// Draw the recents view: the running pages, newest first, as cards (a small picture of the page, its title along the bottom).
 /// `lift` is a card being dragged up: its index and how far (pixels); it follows the finger.
-pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts) {
+pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], thumbs: &[Option<&Thumb>], lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts) {
     c.fill(g(area), theme::BACKGROUND);
     if titles.is_empty() {
         c.label(area.w / 24 + 12, (area.w / 24).max(12), f.body, theme::SUBTLE, 255, "No pages are running.");
@@ -130,8 +137,21 @@ pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], lift: Option<(u
         };
         let (k, x) = (card.card, card.close);
         let card = &Card { card: Rect::new(k.x, k.y - up, k.w, k.h), close: Rect::new(x.x, x.y - up, x.w, x.h) };
-        c.fill(g(card.card), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
-        c.label(card.card.x + 12, card.card.bottom() - f.body.line_height() - 8, f.body, theme::FOREGROUND, 255, t);
+        let k = card.card;
+        c.fill(g(k), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
+        let thumb = thumbs.get(i).copied().flatten().filter(|t| t.w == k.w as usize && t.h == k.h as usize);
+        if let Some(t) = thumb {
+            c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y);
+            // the title on a dark band so it reads over any picture
+            let band = f.body.line_height() + 16;
+            c.fill_blend(G::new(k.x, k.bottom() - band, k.w, band), 0x000000, 170);
+        }
+        // an outline in the card's colour, so a dark page still has an edge
+        let ink = ACCENTS[(i * 3 + 1) % ACCENTS.len()];
+        for r in [G::new(k.x, k.y, k.w, 2), G::new(k.x, k.bottom() - 2, k.w, 2), G::new(k.x, k.y, 2, k.h), G::new(k.right() - 2, k.y, 2, k.h)] {
+            c.fill(r, ink);
+        }
+        c.label(k.x + 12, k.bottom() - f.body.line_height() - 8, f.body, theme::FOREGROUND, 255, t);
         let x = card.close;
         let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, x.w / 5);
         for (a, b) in [((cx - r, cy - r), (cx + r, cy + r)), ((cx - r, cy + r), (cx + r, cy - r))] {

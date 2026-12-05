@@ -5,84 +5,23 @@ use eclipse_proto::keymap::{self, mods};
 use eclipse_server::Rect;
 use metallium_gfx::{Canvas, Rect as G};
 
-const PANEL: u32 = 0x000000;
-const KEY: u32 = 0x333333;
-const KEY_SPECIAL: u32 = 0x1F1F1F;
-const INK: u32 = 0xE6E6E6;
+pub use eclipse_ui::osk::{height, Key, State};
 
 pub const KEY_ENTER: u16 = 28;
 pub const KEY_BACKSPACE: u16 = 14;
 pub const KEY_SPACE: u16 = 57;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Key {
-    Ch(char),
-    Space,
-    Shift,
-    Back,
-    Enter,
-    /// Switch between letters and symbols.
-    Layer,
+fn from_g(r: G) -> Rect {
+    Rect::new(r.x, r.y, r.w, r.h)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct State {
-    pub symbols: bool,
-    pub shift: bool,
+fn g(r: Rect) -> G {
+    G::new(r.x, r.y, r.w, r.h)
 }
 
-const LETTERS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-const SYMBOLS: [&str; 3] = ["1234567890", "@#$%&-+()", "!?\"':;_/"];
-
-/// The height of the panel for a screen (four rows of keys and the gaps between them).
-pub fn height(screen_w: i32, screen_h: i32) -> i32 {
-    let row = row_height(screen_w, screen_h);
-    4 * row + 5 * gap(row)
-}
-
-fn row_height(w: i32, h: i32) -> i32 {
-    (w.min(h) / 8).clamp(44, 80)
-}
-
-fn gap(row: i32) -> i32 {
-    (row / 16).max(2)
-}
-
-/// Every key of the panel `area` shows in this state, with its rectangle. Rows are laid out in half-key units: twenty across.
+/// Every key of the panel `area` shows in this state, with its rectangle (the layout is `eclipse_ui::osk`'s, shared with the greeter).
 pub fn layout(area: Rect, st: State) -> Vec<(Rect, Key)> {
-    let row = (area.h - 5 * gap(area.h / 4)) / 4;
-    let g = gap(row);
-    let unit = (area.w - 2 * g) as i64;
-    let mut out = Vec::new();
-    // a key spanning `from..from + span` half units of row `r`
-    let mut put = |r: i32, from: i32, span: i32, k: Key| {
-        let x0 = area.x + g + (unit * from as i64 / 20) as i32;
-        let x1 = area.x + g + (unit * (from + span) as i64 / 20) as i32;
-        out.push((Rect::new(x0 + g / 2, area.y + g + r * (row + g), x1 - x0 - g, row), k));
-    };
-    let rows = if st.symbols { SYMBOLS } else { LETTERS };
-    let upper = |c: char| if st.shift && !st.symbols { c.to_ascii_uppercase() } else { c };
-    for (i, c) in rows[0].chars().enumerate() {
-        put(0, i as i32 * 2, 2, Key::Ch(upper(c)));
-    }
-    for (i, c) in rows[1].chars().enumerate() {
-        put(1, 1 + i as i32 * 2, 2, Key::Ch(upper(c)));
-    }
-    // (symbols have no Shift key: their third row starts a key's half width in, eight keys wide)
-    let third_start = if st.symbols { 1 } else { 3 };
-    if !st.symbols {
-        put(2, 0, 3, Key::Shift);
-    }
-    for (i, c) in rows[2].chars().enumerate() {
-        put(2, third_start + i as i32 * 2, 2, Key::Ch(upper(c)));
-    }
-    put(2, 17, 3, Key::Back);
-    put(3, 0, 3, Key::Layer);
-    put(3, 3, 2, Key::Ch(','));
-    put(3, 5, 9, Key::Space);
-    put(3, 14, 2, Key::Ch('.'));
-    put(3, 16, 4, Key::Enter);
-    out
+    eclipse_ui::osk::layout(g(area), st).into_iter().map(|(r, k)| (from_g(r), k)).collect()
 }
 
 /// The key under a point.
@@ -111,48 +50,11 @@ pub fn event_for(k: Key) -> Option<(u16, u32, u32)> {
         Key::Space => Some((KEY_SPACE, 0, ' ' as u32)),
         Key::Back => Some((KEY_BACKSPACE, 0, 0)),
         Key::Enter => Some((KEY_ENTER, 0, 0)),
-        Key::Shift | Key::Layer => None,
+        Key::Shift | Key::Layer | Key::More => None,
     }
-}
-
-fn g(r: Rect) -> G {
-    G::new(r.x, r.y, r.w, r.h)
-}
-
-fn p(x: i32, y: i32) -> (i32, i32) {
-    (x * 16, y * 16)
 }
 
 /// A pressed key and an active Shift take the user's accent colour, as a tile would.
 pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts, accent: u32) {
-    c.fill(g(area), PANEL);
-    for (r, k) in layout(area, st) {
-        let special = matches!(k, Key::Shift | Key::Back | Key::Enter | Key::Layer);
-        let colour = if Some(k) == down || (k == Key::Shift && st.shift) { accent } else if special { KEY_SPECIAL } else { KEY };
-        c.fill(g(r), colour); // flat squares, as tiles are
-        let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
-        let label = |c: &mut Canvas, s: &str, face: &metallium_gfx::typeface::Face| eclipse_ui::fonts::text_centered(c, g(r), face, INK, s);
-        let arm = r.h / 5;
-        match k {
-            Key::Ch(ch) => {
-                let mut b = [0u8; 4];
-                label(c, ch.encode_utf8(&mut b), f.title);
-            }
-            Key::Space => {}
-            Key::Layer => label(c, if st.symbols { "abc" } else { "123" }, f.body),
-            Key::Enter => label(c, "enter", f.body),
-            Key::Back => {
-                // a left arrow
-                c.line(p(cx - arm, cy), p(cx + arm, cy), 3 * 16, INK, 255);
-                c.line(p(cx - arm, cy), p(cx - arm / 2, cy - arm / 2), 3 * 16, INK, 255);
-                c.line(p(cx - arm, cy), p(cx - arm / 2, cy + arm / 2), 3 * 16, INK, 255);
-            }
-            Key::Shift => {
-                // an up arrow
-                c.line(p(cx, cy + arm), p(cx, cy - arm), 3 * 16, INK, 255);
-                c.line(p(cx, cy - arm), p(cx - arm / 2, cy - arm / 2), 3 * 16, INK, 255);
-                c.line(p(cx, cy - arm), p(cx + arm / 2, cy - arm / 2), 3 * 16, INK, 255);
-            }
-        }
-    }
+    eclipse_ui::osk::draw(c, g(area), st, down, f, accent, "enter");
 }

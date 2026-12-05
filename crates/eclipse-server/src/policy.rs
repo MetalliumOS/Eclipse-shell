@@ -154,6 +154,38 @@ impl Ctl<'_> {
         })
     }
 
+    /// A small picture of a window's last committed frame: `dw` x `dh` pixels, the window scaled to cover that and cut off at the bottom and right (the recents view's
+    /// previews). None if the window has no frame yet. Each pixel averages four samples.
+    pub fn thumbnail(&mut self, id: WinId, dw: usize, dh: usize) -> Option<Vec<u32>> {
+        let w = self.st.win(id)?;
+        let buf = w.shown?;
+        let (bw, bh) = (buf.w as usize, buf.h as usize);
+        if bw == 0 || bh == 0 || dw == 0 || dh == 0 {
+            return None;
+        }
+        let base = buf.offset as usize * 1024 + w.front as usize * bw * bh;
+        let pool = self.st.pool_shm(w.sess, buf.pool)?;
+        let px = self.host.shm(pool)?;
+        // source pixels per destination pixel, in 1/256ths: the larger of the two fits, so the picture is covered
+        let step = (bw * 256 / dw).min(bh * 256 / dh).max(1);
+        let at = |x: usize, y: usize| px.get(base + y.min(bh - 1) * bw + x.min(bw - 1)).copied().unwrap_or(0);
+        let mut out = Vec::with_capacity(dw * dh);
+        for y in 0..dh {
+            for x in 0..dw {
+                let (sx0, sy0) = (x * step / 256, y * step / 256);
+                let (sx1, sy1) = (((x * step) + step / 2) / 256, ((y * step) + step / 2) / 256);
+                let mut sum = [0u32; 3];
+                for c in [at(sx0, sy0), at(sx1, sy0), at(sx0, sy1), at(sx1, sy1)] {
+                    sum[0] += (c >> 16) & 255;
+                    sum[1] += (c >> 8) & 255;
+                    sum[2] += c & 255;
+                }
+                out.push(0xFF00_0000 | (sum[0] / 4) << 16 | (sum[1] / 4) << 8 | sum[2] / 4);
+            }
+        }
+        Some(out)
+    }
+
     /// Every window, bottom to top.
     pub fn windows(&self) -> Vec<WinId> {
         self.st.windows.iter().map(|w| w.id).collect()
