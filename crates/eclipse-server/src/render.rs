@@ -30,6 +30,10 @@ pub(crate) const CURSOR_H: i32 = 19;
 
 impl State {
     pub(crate) fn cursor_rect(&self) -> Option<Rect> {
+        // (a touch-only machine, such as a phone, builds with ECLIPSE_HIDE_POINTER=1: the pointer still routes input, but nothing is drawn)
+        if option_env!("ECLIPSE_HIDE_POINTER").is_some() {
+            return None;
+        }
         let over = self.grab.or(self.pointer_over).and_then(|id| self.win(id));
         if over.is_some_and(|w| w.cursor == eclipse_proto::cursor::NONE) {
             return None;

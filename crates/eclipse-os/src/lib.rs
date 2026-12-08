@@ -209,7 +209,7 @@ pub struct Os {
 /// Limits on Metallium-OS: every session page and pool is a capability slot of the screen task (32 in all, about half free) and one
 /// of its 64 mappings, so sessions are few; windows are not limited by that (they live in pools).
 pub fn os_limits() -> Limits {
-    Limits { sessions: 8, windows_total: 256, buffer_pages: 32 * 256 }
+    Limits { sessions: 8, windows_total: 256, buffer_pages: 32 * 1024 }
 }
 
 impl Os {
