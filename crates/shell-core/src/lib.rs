@@ -306,10 +306,9 @@ impl Shell {
         metro::header(&self.m, &self.fonts(), self.top(), None, Self::LIST_TITLE).bottom
     }
 
-    /// A list row: the screen's row height, grown by as much as the text size grows the names.
+    /// A list row: room for a name in the body face (as every list in the system has), growing with the text size.
     fn row_h(&self) -> i32 {
-        let normal = Fonts::for_metrics(&self.m).title.line_height();
-        self.m.row.max(normal + 20) + self.fonts().title.line_height() - normal
+        (self.fonts().body.line_height() + 34).max(56)
     }
 
     /// Row `k` of the program list (in name order).
@@ -355,7 +354,7 @@ impl Shell {
         if lx < m.w {
             let t = metro::lower(Self::LIST_TITLE);
             c.label(lx + m.margin - 2, self.top() + self.list.pixel(), metro::title_face(&t, m.w - 2 * m.margin), pal.foreground, 255, &t);
-            let icon = (self.row_h() - 16).min(m.unit * 2 / 3);
+            let icon = (self.row_h() - 16).min(56);
             for (k, &i) in self.order.iter().enumerate() {
                 let r = self.row_rect(k, ox);
                 if r.bottom() < 0 || r.y > m.h {
@@ -365,11 +364,11 @@ impl Shell {
                 let sq = Rect::new(r.x, r.y + (r.h - icon) / 2, icon, icon);
                 c.fill(sq, ACCENTS[app.accent % ACCENTS.len()]);
                 let initial: String = app.name.chars().take(1).collect();
-                c.label_centered(sq, f.body, ON_ACCENT, 255, &initial);
-                let tx = sq.right() + m.margin / 2;
-                eclipse_ui::fonts::text_at(c, tx, r.y + r.h / 2, f.title, pal.foreground, app.name);
+                c.label_centered(sq, f.small, ON_ACCENT, 255, &initial);
+                let tx = sq.right() + m.margin / 2 + 4;
+                eclipse_ui::fonts::text_at(c, tx, r.y + r.h / 2, f.body, pal.foreground, app.name);
                 if app.program.is_none() {
-                    let w = f.title.width(app.name);
+                    let w = f.body.width(app.name);
                     eclipse_ui::fonts::text_at(c, tx + w + 12, r.y + r.h / 2 + 2, f.small, pal.subtle, "coming soon");
                 }
             }

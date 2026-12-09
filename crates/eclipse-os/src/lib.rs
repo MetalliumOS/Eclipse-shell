@@ -197,6 +197,8 @@ pub struct Config {
     pub power: Option<u64>,
     /// A send capability to the program manager's control endpoint (0: none).
     pub control: u64,
+    /// The session service's endpoint (0: none): told the user's look (`LOOK`) so the login screen can be drawn the way they have it.
+    pub sessions: u64,
 }
 
 /// The compositor on the machine, one step at a time.
@@ -210,6 +212,8 @@ pub struct Os {
     last_tick: u64,
     /// Input the driver returned while the window manager was waiting for it (`pause`); delivered by the next `step`.
     waiting: [u64; 3],
+    /// The look last given to the session service.
+    look_sent: u32,
 }
 
 /// Limits on Metallium-OS: every session page and pool is a capability slot of the screen task (32 in all, about half free) and one
@@ -237,7 +241,7 @@ impl Os {
             server.set_manager(m);
         }
         metallium_driver_rt::println!("[eclipse] up: {w} x {h}");
-        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3] }
+        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0 }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.
@@ -277,6 +281,15 @@ impl Os {
         if now.saturating_sub(self.last_tick) >= 20 {
             self.last_tick = now;
             self.server.tick(&mut self.host);
+        }
+        // the login screen draws itself with the last user's look: tell the session service when ours changes (the settings arrive from `settingsd` at login)
+        if self.cfg.sessions != 0 {
+            let look = eclipse_proto::setting::pack_look(|k| self.server.setting(k));
+            if look != self.look_sent {
+                let (st, r) = call(self.cfg.sessions, [8 | (look as u64) << 8, 0, 0]);
+                metallium_driver_rt::println!("[eclipse-shell] look {look:#x} for the login screen: {}", if st == 0 && r[0] == 0 { "kept" } else { "not kept" });
+                self.look_sent = look;
+            }
         }
         // programs the shell asked for: started through the program manager (its answer tells the user what happened)
         for id in self.server.take_launches() {

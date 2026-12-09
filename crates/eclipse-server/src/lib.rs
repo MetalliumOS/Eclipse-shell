@@ -504,6 +504,11 @@ impl Server {
         self.with_policy(host, |p, c| p.tick(c, now));
     }
 
+    /// A numeric setting as it is now (`eclipse_proto::setting`); 0 for an unknown key.
+    pub fn setting(&self, key: u32) -> u32 {
+        self.st.values.get(key as usize).copied().unwrap_or(0)
+    }
+
     /// The screen is dark because nothing happened for the user's screen timeout.
     pub fn blanked(&self) -> bool {
         self.st.blank
