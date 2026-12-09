@@ -3,6 +3,17 @@
 The Metro-style desktop shell for [Metallium-OS](https://github.com/anthonydarkoonx/metallium-os): a status bar with the time, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
 It uses [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), which must sit next to this repository (`../eclipse-ui`).
 
+## Screenshots
+
+Captured from QEMU `virt` at 1024×768, on the system as it boots today.
+
+<table>
+<tr><td align="center"><img src="docs/images/home.png" width="300"><br><sub>Start screen</sub></td><td align="center"><img src="docs/images/dropdown.png" width="300"><br><sub>Status bar dropdown</sub></td><td align="center"><img src="docs/images/programs.png" width="300"><br><sub>Program list</sub></td></tr>
+<tr><td align="center"><img src="docs/images/settings.png" width="300"><br><sub>Settings</sub></td><td align="center"><img src="docs/images/personalise-pink.png" width="300"><br><sub>Personalise: accent colour</sub></td><td align="center"><img src="docs/images/personalise-light.png" width="300"><br><sub>Light theme</sub></td></tr>
+<tr><td align="center"><img src="docs/images/files.png" width="300"><br><sub>Files</sub></td><td align="center"><img src="docs/images/terminal.png" width="300"><br><sub>Terminal</sub></td><td align="center"><img src="docs/images/recents.png" width="300"><br><sub>Recents</sub></td></tr>
+<tr><td align="center"><img src="docs/images/dropdown-light.png" width="300"><br><sub>Dropdown, light theme</sub></td><td align="center"><img src="docs/images/welcome.png" width="300"><br><sub>Welcome</sub></td></tr>
+</table>
+
 | Crate | What it is |
 |---|---|
 | `shell-core` | The start screen and program list (panorama of two pages, tiles, gestures, taps) and the status bar with its action center (`center`). No system calls; host-tested |
@@ -19,6 +30,6 @@ cargo test
 cd ../metallium-os && make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
 ```
 
-Not done yet: live tiles, app bar, action centre, dual-screen pages, tiles for the other programs.
+Not done yet: live tiles (the tiles are plain colour tiles), an app bar, dual-screen pages.
 
 License: Apache-2.0 OR MIT.
