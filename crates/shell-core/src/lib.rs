@@ -39,12 +39,6 @@ pub const APPS: &[App] = &[
     App { name: "Welcome", tile: TileSize::Medium, accent: 3, program: Some("welcome"), ability: 0 },
     App { name: "Settings", tile: TileSize::Medium, accent: 4, program: Some("settings"), ability: 1 },
     App { name: "Files", tile: TileSize::Medium, accent: 6, program: Some("files"), ability: 0 },
-    App { name: "Network", tile: TileSize::Small, accent: 2, program: None, ability: 0 },
-    App { name: "Clock", tile: TileSize::Small, accent: 1, program: None, ability: 0 },
-    App { name: "Store", tile: TileSize::Medium, accent: 5, program: None, ability: 0 },
-    App { name: "Notes", tile: TileSize::Small, accent: 7, program: None, ability: 0 },
-    App { name: "Photos", tile: TileSize::Wide, accent: 2, program: None, ability: 0 },
-    App { name: "Music", tile: TileSize::Medium, accent: 4, program: None, ability: 0 },
 ];
 
 /// The accent index of tile `i`.

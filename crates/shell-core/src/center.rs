@@ -1,7 +1,6 @@
 //! The status bar and the action center.
 //!
-//! The **status bar** is a thin strip across the top of the screen, over the start screen and over every page: the time at the left, the device name at the
-//! right. A tap on it, or a pull down from it, opens the **action center**: a panel that comes down from the top with a row of
+//! The **status bar** is a thin strip across the top of the screen, over the start screen and over every page: the time at the left. A tap on it, or a pull down from it, opens the **action center**: a panel that comes down from the top with a row of
 //! quick actions (Switch user, Log out, Shut down, Boot loader, Settings). Log out, Shut down and Boot loader ask for a second tap. A tap below the panel, a
 //! swipe up, Back or Home closes it. Plain logic plus drawing, host-tested; the window policy (`shell-wm`) routes the pointer here first.
 use crate::Action;
@@ -66,7 +65,6 @@ pub struct Center {
     /// Where the press that is ours began.
     press: Option<(i32, i32)>,
     armed: Option<(Action, u32)>,
-    name: String,
     /// The time ("14:05") and the date ("Wednesday 9 December 2026"), where the machine knows them.
     time: Option<(String, String)>,
     pal: Palette,
@@ -85,7 +83,6 @@ impl Center {
             open: false,
             press: None,
             armed: None,
-            name: String::from("metallium"),
             time: None,
             pal: Palette::DARK,
             accent: 0,
@@ -106,10 +103,6 @@ impl Center {
         self.open = false;
         self.armed = None;
         self.press = None;
-    }
-
-    pub fn set_name(&mut self, name: &str) {
-        self.name = String::from(name);
     }
 
     /// The user's colours, accent and text size. A larger text size makes the status bar taller: see `bar`.
@@ -250,16 +243,8 @@ impl Center {
         c.fill(b, self.pal.background);
         let cy = b.y + (b.h - face.line_height()) / 2;
         let time = self.time.as_ref().map(|(t, _)| t.as_str());
-        let tw = time.map_or(0, |t| face.width(t));
         if let Some(t) = time {
             c.label(self.m.margin, cy, face, self.pal.foreground, 255, t);
-        }
-        if !self.open {
-            // the device name at the right (while the panel is open the bar shows only the time)
-            let room = b.w - 3 * self.m.margin - tw;
-            let n = face.fit(&self.name, room.max(0));
-            let name: String = self.name.chars().take(n).collect();
-            c.label_right(b.right() - self.m.margin, cy, face, self.pal.subtle, 255, &name);
         }
     }
 
@@ -451,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_shows_the_time_at_the_left_and_the_name_at_the_right() {
+    fn the_bar_shows_only_the_time_at_the_left() {
         for &(w, h) in SCREENS {
             let mut c = Center::new(w, h);
             let draw = |c: &Center| {
@@ -462,13 +447,10 @@ mod tests {
                 let (l, r) = (half(0, w / 2), half(w / 2, w));
                 (l.iter().any(|&i| px[i] != 0), r.iter().any(|&i| px[i] != 0))
             };
-            c.set_name("");
-            assert_eq!(draw(&c), (false, false), "{w}x{h}: nothing to show");
-            c.set_name("pocket");
-            assert_eq!(draw(&c), (false, true), "{w}x{h}: the name, no time yet");
+            assert_eq!(draw(&c), (false, false), "{w}x{h}: nothing to show until the time is known");
             assert!(c.set_time(Some(("13:05".into(), "Wednesday 9 December 2026".into()))));
             assert!(!c.set_time(Some(("13:05".into(), "Wednesday 9 December 2026".into()))));
-            assert_eq!(draw(&c), (true, true), "{w}x{h}: and the time");
+            assert_eq!(draw(&c), (true, false), "{w}x{h}: the time, at the left only");
             // the panel draws without going off the screen
             c.open();
             let mut px = vec![0u32; (w * h) as usize];

@@ -69,18 +69,13 @@ fn a_phone_shows_a_wide_tile_across_the_screen_and_two_mediums_below_it() {
 }
 
 #[test]
-fn the_start_screen_scrolls_down_to_the_last_tile_on_a_phone() {
-    let mut s = Shell::new(360, 640);
-    let last = APPS.len() - 1;
-    assert!(s.tile_rect(last, 0).bottom() > 640, "this test needs a start screen taller than the phone");
-    let mut t = 0;
-    for _ in 0..6 {
-        swipe(&mut s, (180, 560), (180, 100), t);
-        t = settle(&mut s, t + 110);
-    }
-    assert_eq!(s.page(), 0);
-    let r = s.tile_rect(last, s.pan.pixel());
-    assert!(r.bottom() <= 640 && r.y >= 0, "the last tile is on the screen: {}..{}", r.y, r.bottom());
+fn every_tile_has_a_program_and_the_start_screen_fits_a_phone() {
+    assert!(APPS.iter().all(|a| a.program.is_some()), "no placeholder tiles");
+    let s = Shell::new(360, 640);
+    let last = (0..APPS.len()).map(|i| s.tile_rect(i, 0).bottom()).max().unwrap();
+    assert!(last <= 640, "the tiles end at {last}, inside the phone");
+    // (and the program list lists the same programs)
+    assert_eq!(s.order.len(), APPS.len());
 }
 
 #[test]

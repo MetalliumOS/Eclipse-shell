@@ -416,7 +416,6 @@ impl Policy for PagePolicy {
                 self.shell.set_accent(self.accent);
                 self.apply_look(c);
             }
-            k::NAME => self.center.set_name(&c.device_name()),
             k::THEME | k::HIGH_CONTRAST | k::TEXT_SIZE => self.apply_look(c),
             k::CLOCK_24H | k::TIME_ZONE => {
                 self.update_clock(c);

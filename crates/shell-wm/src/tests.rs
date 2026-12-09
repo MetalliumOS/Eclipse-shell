@@ -156,10 +156,8 @@ fn a_tile_with_a_program_asks_for_it_to_be_started() {
     let (x, y) = tile_center(&mut s, 1);
     tap(&mut s, x, y);
     assert_eq!(s.server.take_launches(), alloc::vec![String::from("welcome")]);
-    // a tile without one says so
-    let (x, y) = tile_center(&mut s, 4);
-    tap(&mut s, x, y);
-    assert!(s.server.take_launches().is_empty());
+    // every tile has a program: no placeholders
+    assert!(shell_core::APPS.iter().all(|a| a.program.is_some()));
 }
 
 #[test]
