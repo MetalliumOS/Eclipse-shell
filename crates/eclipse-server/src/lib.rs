@@ -58,6 +58,10 @@ pub trait Host {
     }
     fn task_alive(&self, task: Task) -> bool;
     fn now_ms(&self) -> u64;
+    /// The wall clock: milliseconds since 1970 (UTC), or `None` where the machine does not know the date.
+    fn wall_ms(&self) -> Option<u64> {
+        None
+    }
     /// The attention keys (Ctrl+Alt+Delete, Ctrl+Shift+Escape) were pressed. No program sees them.
     fn attention(&mut self) {}
     /// Switch the machine off (0), restart it (1) or restart it into the boot loader (2), if the compositor holds the right. Does not return when it works.
@@ -287,9 +291,26 @@ pub struct State {
     pub(crate) agent_queue: Vec<policy::AgentRequest>,
     /// Programs the policy asked to start (`AgentRequest::Exec`), for the system loop to start through the program manager.
     pub(crate) launches: Vec<String>,
-    /// The system settings every client is told about.
-    pub(crate) accent: u32,
+    /// The system settings every client is told about: the numeric ones by key (`eclipse_proto::setting`), and the name.
+    pub(crate) values: [u32; eclipse_proto::setting::KEY_LIMIT],
     pub(crate) name: [u32; 3],
+    /// When the last input came (ms), for the screen timeout; 0 until the first tick.
+    pub(crate) last_input: u64,
+    /// The screen is dark (the timeout passed): nothing is painted until input comes.
+    pub(crate) blank: bool,
+    /// The press that woke the screen was swallowed: swallow its release too.
+    pub(crate) swallow_release: bool,
+}
+
+impl State {
+    /// Page transitions are on: the system allows them and the user has not asked for less motion.
+    pub(crate) fn animations(&self) -> bool {
+        self.animate && self.values[eclipse_proto::setting::REDUCE_MOTION as usize] == 0
+    }
+
+    pub(crate) fn damage_all(&mut self) {
+        self.damage.add(Rect::new(0, 0, self.screen.0, self.screen.1));
+    }
 }
 
 pub struct Server {
@@ -329,8 +350,11 @@ impl Server {
             error: None,
             agent_queue: Vec::new(),
             launches: Vec::new(),
-            accent: 0,
+            values: core::array::from_fn(|k| eclipse_proto::setting::default(k as u32)),
             name: eclipse_proto::setting::name_words("metallium"),
+            last_input: 0,
+            blank: false,
+            swallow_release: false,
         };
         st.damage.add(Rect::new(0, 0, screen_w, screen_h));
         Server { st, policy }
@@ -354,7 +378,8 @@ impl Server {
         self.st.damage.add(Rect::new(0, 0, self.st.screen.0, self.st.screen.1));
     }
     pub fn needs_render(&self) -> bool {
-        !self.st.damage.rects.is_empty() || !self.st.frames.is_empty() || self.st.cursor_moved()
+        // (a dark screen draws no pointer, so the pointer moving does not count then)
+        !self.st.damage.rects.is_empty() || !self.st.frames.is_empty() || (!self.st.blank && self.st.cursor_moved())
     }
     pub fn focused(&self) -> Option<WinId> {
         self.st.focus
@@ -475,7 +500,25 @@ impl Server {
         }
         let now = host.now_ms();
         self.step_fx(now);
+        self.check_timeout(now);
         self.with_policy(host, |p, c| p.tick(c, now));
+    }
+
+    /// The screen is dark because nothing happened for the user's screen timeout.
+    pub fn blanked(&self) -> bool {
+        self.st.blank
+    }
+
+    /// Go dark once the screen timeout has passed without input.
+    fn check_timeout(&mut self, now: u64) {
+        if self.st.last_input == 0 {
+            self.st.last_input = now.max(1);
+        }
+        let secs = self.st.values[eclipse_proto::setting::SCREEN_TIMEOUT as usize] as u64;
+        if secs != 0 && !self.st.blank && now.saturating_sub(self.st.last_input) >= secs * 1000 {
+            self.st.blank = true;
+            self.st.damage_all();
+        }
     }
 
     /// Advance the page transitions: start the ones whose window is now drawn, repaint the moving ones, finish the ones that are done.

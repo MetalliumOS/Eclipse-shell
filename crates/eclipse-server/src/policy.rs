@@ -110,6 +110,10 @@ impl Ctl<'_> {
     pub fn now_ms(&self) -> u64 {
         self.host.now_ms()
     }
+    /// The wall clock (ms since 1970, UTC), if the machine knows it.
+    pub fn wall_ms(&self) -> Option<u64> {
+        self.host.wall_ms()
+    }
     pub fn pointer(&self) -> (i32, i32) {
         self.st.pointer
     }
@@ -123,7 +127,11 @@ impl Ctl<'_> {
     }
     /// The accent colour's index.
     pub fn accent(&self) -> u32 {
-        self.st.accent
+        self.st.values[eclipse_proto::setting::ACCENT as usize]
+    }
+    /// A numeric system setting (`eclipse_proto::setting`); 0 for an unknown key.
+    pub fn setting(&self, key: u32) -> u32 {
+        self.st.values.get(key as usize).copied().unwrap_or(0)
     }
     /// The device name.
     pub fn device_name(&self) -> String {
@@ -227,7 +235,7 @@ impl Ctl<'_> {
 
     /// Show a hidden (or new) page with a transition: it slides up a little while it fades in. Without animations it is just shown.
     pub fn appear(&mut self, id: WinId) {
-        let animate = self.st.animate;
+        let animate = self.st.animations();
         let Some(w) = self.st.win_mut(id) else { return };
         w.hidden = false;
         w.fx = animate.then_some(crate::Fx { out: false, start: None });
@@ -237,7 +245,7 @@ impl Ctl<'_> {
 
     /// Hide a page with a transition: it fades out, then is hidden. Without animations it is hidden at once.
     pub fn vanish(&mut self, id: WinId) {
-        let animate = self.st.animate;
+        let animate = self.st.animations();
         let Some(w) = self.st.win_mut(id) else { return };
         if w.hidden {
             return;

@@ -8,9 +8,9 @@ use alloc::format;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
 use eclipse_proto::ev;
-use eclipse_ui::fonts::{self, Fonts};
+use eclipse_ui::fonts;
 use eclipse_ui::metrics::Metrics;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::theme::{Look, ACCENTS, ON_ACCENT};
 use metallium_gfx::{Canvas, Rect};
 use metallium_programs::*;
 
@@ -18,6 +18,7 @@ struct Page {
     w: i32,
     h: i32,
     taps: u32,
+    look: Look,
 }
 
 impl Page {
@@ -35,15 +36,16 @@ impl Page {
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
         let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), theme::BACKGROUND);
-        let f = Fonts::for_metrics(&m);
+        let pal = self.look.pal();
+        c.fill(c.bounds(), pal.background);
+        let f = self.look.fonts(&m);
         let line = f.body.line_height() + 8;
         let y = m.top;
         c.label(
             m.margin,
             y,
             f.body,
-            theme::SUBTLE,
+            pal.subtle,
             255,
             "This page belongs to a program.",
         );
@@ -51,7 +53,7 @@ impl Page {
             m.margin,
             y + line,
             f.body,
-            theme::SUBTLE,
+            pal.subtle,
             255,
             "Swipe up from the bottom edge to go home.",
         );
@@ -59,7 +61,7 @@ impl Page {
             m.margin,
             y + 2 * line,
             f.body,
-            theme::SUBTLE,
+            pal.subtle,
             255,
             &format!("Screen {}x{}", self.w, self.h),
         );
@@ -70,7 +72,7 @@ impl Page {
             b.x + m.margin / 2,
             b.y + b.h / 2,
             f.body,
-            theme::FOREGROUND,
+            ON_ACCENT,
             &format!("Tap me: {}", self.taps),
         );
     }
@@ -91,6 +93,7 @@ fn main(_c: &Ctx) -> u64 {
         w: sw as i32,
         h: sh as i32,
         taps: 0,
+        look: Look::default(),
     };
     loop {
         let mut redraw = false;
@@ -107,6 +110,7 @@ fn main(_c: &Ctx) -> u64 {
                         redraw = true;
                     }
                 }
+                ev::SETTING => redraw |= page.look.apply(e.a, e.b),
                 ev::CLOSE_REQUEST => {
                     conn.destroy(&mut t, num);
                     return 0;

@@ -56,6 +56,19 @@ impl Server {
     /// Bring `fb` (the screen, `stride` pixels a row) up to date. Returns the rectangles that changed, to present.
     pub fn render(&mut self, host: &mut dyn Host, fb: &mut [u32], stride: i32) -> Vec<Rect> {
         let screen = Rect::new(0, 0, self.st.screen.0, self.st.screen.1);
+        if self.st.blank {
+            // the screen timeout passed: dark until input comes (clients waiting for a frame are still answered, so none of them hangs)
+            let any = !self.st.damage.rects.is_empty();
+            self.st.damage.rects.clear();
+            self.st.cursor_drawn = None;
+            self.frames_done(host);
+            self.st.flush_wakes(host);
+            if !any {
+                return Vec::new();
+            }
+            fill(fb, stride, screen, 0);
+            return alloc::vec![screen];
+        }
         // the pointer: where it was and where it is now
         let cur = self.st.cursor_rect();
         if cur != self.st.cursor_drawn {

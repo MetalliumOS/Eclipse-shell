@@ -13,7 +13,7 @@ use eclipse_proto::{ev, want};
 use eclipse_ui::fonts::Fonts;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Tail;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::theme::{self, Look};
 use eclipse_ui::widgets::{Outcome, TextField};
 use metallium_gfx::Canvas;
 use metallium_programs::fs::Fs;
@@ -49,8 +49,8 @@ struct Term {
     speed: i32,
     /// The whole screen (the page is the part above the navigation bar).
     screen: (i32, i32),
-    /// The user's accent colour and device name (SETTING events).
-    accent: usize,
+    /// The user's accent colour, theme and device name (SETTING events).
+    look: Look,
     device: String,
 }
 
@@ -169,7 +169,17 @@ impl Term {
     }
 
     fn accent(&self) -> u32 {
-        ACCENTS[self.accent % ACCENTS.len()]
+        self.look.accent()
+    }
+
+    /// A line's colour in the current theme: lines are kept in the dark theme's colours (or the accent, or red), and the plain ones follow the theme.
+    fn shade(&self, colour: u32) -> u32 {
+        let pal = self.look.pal();
+        match colour {
+            theme::FOREGROUND => pal.foreground,
+            theme::SUBTLE => pal.subtle,
+            c => c,
+        }
     }
 
     fn cols(&self) -> i32 {
@@ -264,7 +274,7 @@ impl Term {
         let m = Metrics::for_screen(self.w, self.h);
         let (face, cw, ch, cols, top, view) = self.grid();
         let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), theme::BACKGROUND);
+        c.fill(c.bounds(), self.look.pal().background);
         let (rows, first_prompt) = self.rows();
         let side = 8 * ch;
         let indent = side + cw;
@@ -277,7 +287,7 @@ impl Term {
                 continue;
             }
             if *slice == 0 {
-                c.label(m.margin, y, face, *col, 255, t);
+                c.label(m.margin, y, face, self.shade(*col), 255, t);
                 continue;
             }
             // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
@@ -298,7 +308,7 @@ impl Term {
                 m.margin,
                 y,
             );
-            c.label(m.margin + indent, y, face, *col, 255, t);
+            c.label(m.margin + indent, y, face, self.shade(*col), 255, t);
         }
         // the cursor, in the prompt's rows
         let at = self.prompt().chars().count() + self.input.cursor();
@@ -336,7 +346,7 @@ fn main(_c: &Ctx) -> u64 {
         last: (0, 0),
         speed: 0,
         screen: (sw as i32, sh as i32),
-        accent: 0,
+        look: Look::default(),
         device: String::from("metallium"),
     };
     term.say(
@@ -417,13 +427,13 @@ fn main(_c: &Ctx) -> u64 {
                     redraw = true;
                 }
                 ev::SETTING => {
-                    if e.a == eclipse_proto::setting::ACCENT {
-                        term.accent = e.b as usize;
-                    } else {
+                    if e.a == eclipse_proto::setting::NAME {
                         let (b, n) = eclipse_proto::setting::name_bytes([e.b, e.c, e.d]);
                         term.device = String::from_utf8_lossy(&b[..n]).into_owned();
+                        redraw = true;
+                    } else {
+                        redraw |= term.look.apply(e.a, e.b);
                     }
-                    redraw = true;
                 }
                 ev::CLOSE_REQUEST => {
                     conn.destroy(&mut t, num);

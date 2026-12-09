@@ -11,7 +11,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::fonts::Fonts;
+use eclipse_ui::theme::{Palette, ACCENTS, ON_ACCENT};
 use eclipse_ui::tile::{self, Cell, TileSize};
 use metallium_gfx::{Canvas, Rect};
 use metallium_input::{Fx, Gesture, Phase, Pointer, Recognizer};
@@ -87,7 +88,14 @@ pub struct Shell {
     name: String,
     /// A session button tapped once, waiting for the second tap, and when it lapses.
     armed: Option<(Action, u32)>,
+    /// The user's colours and text size.
+    pal: Palette,
+    text_size: u32,
+    /// The time, shown at the right of the footer of the start screen (none where the machine does not know it).
+    clock: Option<String>,
 }
+
+pub use eclipse_ui::time::clock_text;
 
 impl Shell {
     pub fn new(w: i32, h: i32) -> Shell {
@@ -109,6 +117,9 @@ impl Shell {
             accent_index: 0,
             name: String::from("metallium"),
             armed: None,
+            pal: Palette::DARK,
+            text_size: 0,
+            clock: None,
             m,
         }
     }
@@ -145,6 +156,28 @@ impl Shell {
     /// The user's accent colour changed.
     pub fn set_accent(&mut self, index: usize) {
         self.accent_index = index % ACCENTS.len();
+    }
+
+    /// The user's colours (theme, contrast) and text size changed.
+    pub fn set_look(&mut self, pal: Palette, text_size: u32) {
+        self.pal = pal;
+        self.text_size = text_size;
+    }
+
+    /// The clock's text (`None`: no clock). Returns whether it changed.
+    pub fn set_clock(&mut self, text: Option<String>) -> bool {
+        let changed = self.clock != text;
+        self.clock = text;
+        changed
+    }
+
+    /// The faces the shell draws with, at the user's text size.
+    pub fn fonts(&self) -> Fonts {
+        Fonts::sized(&self.m, self.text_size)
+    }
+
+    pub fn palette(&self) -> Palette {
+        self.pal
     }
 
     /// The device name changed.
@@ -285,8 +318,9 @@ impl Shell {
 
     pub fn draw(&self, c: &mut Canvas) {
         let m = &self.m;
-        let f = eclipse_ui::fonts::Fonts::for_metrics(m);
-        c.fill(c.bounds(), theme::BACKGROUND);
+        let f = self.fonts();
+        let pal = self.pal;
+        c.fill(c.bounds(), pal.background);
         let ox = self.pan.pixel();
         // the start screen
         for (i, app) in APPS.iter().enumerate() {
@@ -296,7 +330,7 @@ impl Shell {
             }
             c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
             let face = if app.tile == TileSize::Small { f.small } else { f.body };
-            c.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face, theme::FOREGROUND, 255, app.name);
+            c.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face, ON_ACCENT, 255, app.name);
         }
         // the app list: a page to the right
         let lx = m.w + ox;
@@ -309,14 +343,14 @@ impl Shell {
                     continue;
                 }
                 c.fill(Rect::new(m.margin + lx, y + 8, icon, icon), ACCENTS[app.accent % ACCENTS.len()]);
-                eclipse_ui::fonts::text_at(c, m.margin + lx + icon + m.margin / 2, y + m.row / 2, f.title, theme::FOREGROUND, app.name);
+                eclipse_ui::fonts::text_at(c, m.margin + lx + icon + m.margin / 2, y + m.row / 2, f.title, pal.foreground, app.name);
             }
         }
         // the session buttons, pinned at the bottom of the list page: the first tap on Log out or Shut down arms it
         if lx < m.w {
             let b = self.bar();
-            c.fill(Rect::new(lx, b.y, b.w, b.h), theme::BACKGROUND);
-            c.fill(Rect::new(lx, b.y, b.w, 1), 0x404040);
+            c.fill(Rect::new(lx, b.y, b.w, b.h), pal.background);
+            c.fill(Rect::new(lx, b.y, b.w, 1), pal.line);
             for (i, (label, action)) in SESSION_BUTTONS.iter().enumerate() {
                 let r = self.button_rect(i, ox);
                 let armed = matches!(self.armed, Some((a, _)) if a == *action);
@@ -324,16 +358,18 @@ impl Shell {
                     c.fill(Rect::new(r.x + 4, r.y + 6, r.w - 8, r.h - 12), ACCENTS[self.accent_index]);
                 }
                 let text = if armed { "Tap again" } else { *label };
-                let tw = f.body.width(text);
-                eclipse_ui::fonts::text_at(c, r.x + (r.w - tw) / 2, r.y + r.h / 2, f.body, theme::FOREGROUND, text);
+                // (the buttons share the width four ways: at a large text size the normal face keeps the labels inside them)
+                let face = if f.body.width(text) + 8 > r.w { Fonts::for_metrics(m).body } else { f.body };
+                let tw = face.width(text);
+                eclipse_ui::fonts::text_at(c, r.x + (r.w - tw) / 2, r.y + r.h / 2, face, if armed { ON_ACCENT } else { pal.foreground }, text);
             }
         }
         // the footer: a strip the tiles scroll under, with the page dots
-        c.fill(Rect::new(0, m.h - m.bottom, m.w, m.bottom), theme::BACKGROUND);
+        c.fill(Rect::new(0, m.h - m.bottom, m.w, m.bottom), pal.background);
         for k in 0..2 {
             let on = k == self.page();
             let d = (m.bottom / 5).max(6);
-            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { ACCENTS[self.accent_index] } else { 0x404040 });
+            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { ACCENTS[self.accent_index] } else { pal.line });
         }
         // the device name, in the accent colour, at the left of the footer (only on the start screen: it slides away with the page)
         if ox > -m.w / 2 && !self.name.is_empty() {
@@ -342,12 +378,19 @@ impl Shell {
             let shown: String = self.name.chars().take(n).collect();
             eclipse_ui::fonts::text_at(c, m.margin + ox, m.h - m.bottom / 2, f.small, ACCENTS[self.accent_index], &shown);
         }
+        // the clock, at the right of the footer (also only on the start screen)
+        if let Some(t) = self.clock.as_deref().filter(|_| ox > -m.w / 2) {
+            let tw = f.small.width(t);
+            if tw <= m.w / 2 - d_half(m) - m.margin {
+                eclipse_ui::fonts::text_at(c, m.w - m.margin - tw + ox, m.h - m.bottom / 2, f.small, pal.foreground, t);
+            }
+        }
         // the status line
         if let Some((text, _)) = &self.toast {
             let h = f.body.line_height() + 2 * m.gutter + 8;
             let r = Rect::new(0, m.h - m.bottom - h, m.w, h);
-            c.fill(r, 0x202020);
-            eclipse_ui::fonts::text_at(c, m.margin, r.y + h / 2, f.body, theme::FOREGROUND, text);
+            c.fill(r, pal.panel);
+            eclipse_ui::fonts::text_at(c, m.margin, r.y + h / 2, f.body, pal.foreground, text);
         }
     }
 

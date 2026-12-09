@@ -9,8 +9,8 @@ use eclipse_client::Connection;
 use metallium_programs::*;
 
 #[allow(dead_code)]
-#[path = "../store.rs"]
-mod store;
+#[path = "../conf.rs"]
+mod conf;
 
 program!("settingsd", |_c| {
     let mut t = OsTransport::default();
@@ -20,11 +20,18 @@ program!("settingsd", |_c| {
         metallium_programs::sleep(700);
         return 1;
     };
-    let accent = store::load_accent();
-    let name = store::load_name();
-    let ok = conn.set_accent(&mut t, accent as u32).is_ok() && conn.set_name(&mut t, &name).is_ok();
+    let c = conf::Conf::load();
+    let name = c.name();
+    let mut ok = conn.set_name(&mut t, &name).is_ok();
+    for (_, key) in conf::NUMBERS {
+        ok &= conn.set_setting(&mut t, key, c.number(key)).is_ok();
+    }
     println!(
-        "[settingsd] accent {accent}, name {name}: {}",
+        "[settingsd] name {name}, accent {}, theme {}, text {}, timeout {}s: {}",
+        c.number(eclipse_proto::setting::ACCENT),
+        c.number(eclipse_proto::setting::THEME),
+        c.number(eclipse_proto::setting::TEXT_SIZE),
+        c.number(eclipse_proto::setting::SCREEN_TIMEOUT),
         if ok { "applied" } else { "refused" }
     );
     0

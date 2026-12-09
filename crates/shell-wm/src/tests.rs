@@ -335,13 +335,19 @@ fn settings_in(events: &[eclipse_proto::Event]) -> (Option<u32>, Option<alloc::s
     for e in events.iter().filter(|e| e.kind == ev::SETTING) {
         match e.a {
             eclipse_proto::setting::ACCENT => accent = Some(e.b),
-            _ => {
+            eclipse_proto::setting::NAME => {
                 let (b, n) = eclipse_proto::setting::name_bytes([e.b, e.c, e.d]);
                 name = Some(String::from_utf8_lossy(&b[..n]).into_owned());
             }
+            _ => {}
         }
     }
     (accent, name)
+}
+
+/// The last value announced for a numeric setting.
+fn setting_in(events: &[eclipse_proto::Event], key: u32) -> Option<u32> {
+    events.iter().filter(|e| e.kind == ev::SETTING && e.a == key).last().map(|e| e.b)
 }
 
 #[test]
@@ -538,4 +544,91 @@ fn log_out_and_shut_down_need_two_taps_and_switch_user_one_and_a_refusal_is_said
     button(&mut s, 0);
     button(&mut s, 0);
     assert_eq!(s.host.logouts, 2, "the refused log out was still asked for");
+}
+
+#[test]
+fn a_client_learns_every_setting_on_arrival_and_numbers_are_checked() {
+    use eclipse_proto::setting as k;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let first = a.pump(&mut s, RED);
+    for key in k::KEYS {
+        assert!(first.iter().any(|e| e.kind == ev::SETTING && e.a == key), "key {key} on arrival");
+    }
+    assert_eq!(setting_in(&first, k::CLOCK_24H), Some(1));
+    assert_eq!(setting_in(&first, k::TIME_ZONE), Some(k::ZONE_BIAS));
+    s.host.program_ids.insert(7, String::from("settings"));
+    a.conn.set_setting(&mut s.client(7), k::THEME, k::LIGHT).unwrap();
+    a.conn.set_setting(&mut s.client(7), k::TIME_ZONE, k::zone_value(60)).unwrap();
+    assert!(a.conn.set_setting(&mut s.client(7), k::THEME, 2).is_err(), "no third theme");
+    assert!(a.conn.set_setting(&mut s.client(7), k::SCREEN_TIMEOUT, k::TIMEOUT_MAX + 1).is_err());
+    assert!(a.conn.set_setting(&mut s.client(7), 99, 0).is_err(), "unknown key");
+    let seen = a.pump(&mut s, RED);
+    assert_eq!(setting_in(&seen, k::THEME), Some(k::LIGHT));
+    assert_eq!(setting_in(&seen, k::TIME_ZONE), Some(k::ZONE_BIAS + 60));
+    assert_eq!(seen.iter().filter(|e| e.kind == ev::SETTING).count(), 2, "only the two that worked: {seen:?}");
+    // and a program that is not Settings may not
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = b.pump(&mut s, RED);
+    assert!(b.conn.set_setting(&mut s.client(8), k::THEME, k::DARK).is_err());
+}
+
+#[test]
+fn the_screen_goes_dark_after_the_timeout_and_the_waking_tap_is_not_a_tap() {
+    use eclipse_proto::setting as k;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.host.program_ids.insert(7, String::from("settings"));
+    let _ = a.pump(&mut s, RED);
+    s.render();
+    let centre = (W / 2, H / 3);
+    assert_eq!(s.pixel(centre.0, centre.1), RED);
+    a.conn.set_setting(&mut s.client(7), k::SCREEN_TIMEOUT, 30).unwrap();
+    s.advance(29_000);
+    s.render();
+    assert!(!s.server.blanked(), "not yet");
+    s.advance(1_500);
+    assert!(s.server.blanked());
+    s.render();
+    assert_eq!(s.pixel(centre.0, centre.1), 0, "dark");
+    assert!(s.render().is_empty(), "and nothing more is drawn while dark");
+    // the waking tap reaches no program
+    let _ = a.pump(&mut s, RED);
+    tap(&mut s, centre.0, centre.1);
+    assert!(!s.server.blanked());
+    let seen = a.pump(&mut s, RED);
+    assert!(!seen.iter().any(|e| e.kind == ev::POINTER_BUTTON), "the waking tap was swallowed: {seen:?}");
+    s.render();
+    assert_eq!(s.pixel(centre.0, centre.1), RED, "the page is back");
+    // the next one does
+    tap(&mut s, centre.0, centre.1);
+    let seen = a.pump(&mut s, RED);
+    assert_eq!(seen.iter().filter(|e| e.kind == ev::POINTER_BUTTON).count(), 2, "down and up: {seen:?}");
+    // input keeps it lit; 0 means never
+    a.conn.set_setting(&mut s.client(7), k::SCREEN_TIMEOUT, 0).unwrap();
+    s.advance(3_600_000);
+    assert!(!s.server.blanked());
+}
+
+#[test]
+fn reduce_motion_turns_page_transitions_off() {
+    use eclipse_proto::setting as k;
+    let mut s = sim();
+    s.server.set_animations(true);
+    let mut a = Painter::connect(&mut s, 7);
+    s.host.program_ids.insert(7, String::from("settings"));
+    let _ = a.pump(&mut s, RED);
+    a.conn.set_setting(&mut s.client(7), k::REDUCE_MOTION, 1).unwrap();
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    let _ = a.pump(&mut s, RED);
+    s.render();
+    assert_eq!(s.pixel(W / 2, H / 2), RED, "the page is there at once, with no fade");
+}
+
+#[test]
+fn the_toolkit_follows_the_same_setting_keys_as_the_protocol() {
+    use eclipse_ui::theme::keys as ui;
+    use eclipse_proto::setting as p;
+    assert_eq!((ui::ACCENT, ui::THEME, ui::TEXT_SIZE, ui::HIGH_CONTRAST), (p::ACCENT, p::THEME, p::TEXT_SIZE, p::HIGH_CONTRAST));
 }

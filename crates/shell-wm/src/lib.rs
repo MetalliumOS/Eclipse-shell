@@ -204,6 +204,13 @@ impl PagePolicy {
         self.pages.iter().rev().copied().collect()
     }
 
+    /// Set the start screen's clock from the wall clock and the user's time settings. Returns whether its text changed (once a minute).
+    fn update_clock(&mut self, c: &mut Ctl<'_>) -> bool {
+        use eclipse_proto::setting as k;
+        let text = c.wall_ms().map(|ms| shell_core::clock_text(ms, k::zone_minutes(c.setting(k::TIME_ZONE)), c.setting(k::CLOCK_24H) != 0));
+        self.shell.set_clock(text)
+    }
+
     fn back(&mut self, c: &mut Ctl<'_>) {
         if self.kbd {
             self.set_keyboard(c, false); // Back hides the keyboard first
@@ -326,14 +333,23 @@ impl Policy for PagePolicy {
     }
 
     fn setting_changed(&mut self, c: &mut Ctl<'_>, key: u32) {
-        if key == eclipse_proto::setting::ACCENT {
-            self.accent = c.accent() as usize;
-            self.shell.set_accent(self.accent);
-            self.redraw(c);
-        } else if key == eclipse_proto::setting::NAME {
-            self.shell.set_name(&c.device_name());
-            self.redraw(c);
+        use eclipse_proto::setting as k;
+        match key {
+            k::ACCENT => {
+                self.accent = c.accent() as usize;
+                self.shell.set_accent(self.accent);
+            }
+            k::NAME => self.shell.set_name(&c.device_name()),
+            k::THEME | k::HIGH_CONTRAST | k::TEXT_SIZE => {
+                let pal = eclipse_ui::theme::Palette::new(c.setting(k::THEME), c.setting(k::HIGH_CONTRAST) != 0);
+                self.shell.set_look(pal, c.setting(k::TEXT_SIZE));
+            }
+            k::CLOCK_24H | k::TIME_ZONE => {
+                self.update_clock(c);
+            }
+            _ => return,
         }
+        self.redraw(c);
     }
 
     fn title_changed(&mut self, c: &mut Ctl<'_>, _id: WinId) {
@@ -474,6 +490,9 @@ impl Policy for PagePolicy {
     }
 
     fn tick(&mut self, c: &mut Ctl<'_>, now_ms: u64) {
+        if self.update_clock(c) && self.home {
+            self.redraw(c);
+        }
         if self.kbd_down == Some(osk::Key::Back) && now_ms >= self.kbd_repeat {
             self.kbd_repeat = now_ms + 60;
             self.kbd_press(c, osk::Key::Back, true); // a held Backspace repeats

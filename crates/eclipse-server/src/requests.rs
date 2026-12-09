@@ -153,12 +153,6 @@ impl Server {
     /// A client changes a system setting: keep it, tell every client, tell the policy.
     fn set_setting(&mut self, host: &mut dyn Host, key: u32, w: [u64; 3]) -> [u64; 3] {
         match key {
-            p::setting::ACCENT => {
-                if w[1] >= p::setting::ACCENTS as u64 {
-                    return err(p::E_INVAL);
-                }
-                self.st.accent = w[1] as u32;
-            }
             p::setting::NAME => {
                 let words = [w[1] as u32, (w[1] >> 32) as u32, w[2] as u32];
                 let (bytes, n) = p::setting::name_bytes(words);
@@ -167,7 +161,16 @@ impl Server {
                 }
                 self.st.name = words;
             }
-            _ => return err(p::E_INVAL),
+            k => match p::setting::max(k) {
+                Some(max) if w[1] <= max as u64 => {
+                    self.st.values[k as usize] = w[1] as u32;
+                    if k == p::setting::SCREEN_TIMEOUT {
+                        // a new timeout counts from now
+                        self.st.last_input = host.now_ms().max(1);
+                    }
+                }
+                _ => return err(p::E_INVAL),
+            },
         }
         for s in 0..self.st.sessions.len() {
             self.send_setting(host, s, key);
@@ -179,8 +182,8 @@ impl Server {
     /// Tell session `sess` the value of setting `key`.
     fn send_setting(&mut self, host: &mut dyn Host, sess: usize, key: u32) {
         let e = match key {
-            p::setting::ACCENT => Event { kind: ev::SETTING, a: key, b: self.st.accent, ..Default::default() },
-            _ => Event { kind: ev::SETTING, a: key, b: self.st.name[0], c: self.st.name[1], d: self.st.name[2], ..Default::default() },
+            p::setting::NAME => Event { kind: ev::SETTING, a: key, b: self.st.name[0], c: self.st.name[1], d: self.st.name[2], ..Default::default() },
+            k => Event { kind: ev::SETTING, a: k, b: self.st.values.get(k as usize).copied().unwrap_or(0), ..Default::default() },
         };
         self.st.send(host, sess, e);
     }
@@ -243,8 +246,9 @@ impl Server {
         }
 
         // a client learns the settings as it arrives
-        self.send_setting(host, i, p::setting::ACCENT);
-        self.send_setting(host, i, p::setting::NAME);
+        for k in p::setting::KEYS {
+            self.send_setting(host, i, k);
+        }
         [0, slot as u64, 0]
     }
 

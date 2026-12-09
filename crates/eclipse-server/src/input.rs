@@ -19,6 +19,20 @@ const KEY_DELETE: u16 = 111;
 
 impl Server {
     pub fn input(&mut self, host: &mut dyn Host, e: Input) {
+        self.st.last_input = host.now_ms().max(1);
+        if self.st.blank {
+            // the screen was dark: this input only wakes it (a tap must not also press whatever is under the finger)
+            self.st.blank = false;
+            self.st.damage_all();
+            self.st.swallow_release = matches!(e, Input::Button { down: true, .. });
+            return;
+        }
+        if self.st.swallow_release {
+            if let Input::Button { down: false, .. } = e {
+                self.st.swallow_release = false;
+                return;
+            }
+        }
         match e {
             Input::Key { code, down, repeat } => self.key(host, code, down, repeat),
             Input::Motion { x, y } => self.motion(host, x, y),

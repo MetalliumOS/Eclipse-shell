@@ -1,4 +1,5 @@
 use super::*;
+use eclipse_ui::theme;
 
 const SCREENS: &[(i32, i32)] = &[(360, 640), (720, 1280), (1080, 2340), (2340, 1080), (1024, 768), (1920, 1080)];
 
@@ -204,5 +205,27 @@ fn the_session_buttons_sit_at_the_bottom_of_the_list_and_log_out_and_shut_down_n
         assert_eq!(tap(&mut s, x, y, t + 20_200), None, "{w}x{h}: arming another button forgets the first");
         let mut px = alloc::vec![0u32; (w * h) as usize];
         s.draw(&mut Canvas::new(&mut px, w, h, w));
+    }
+}
+
+#[test]
+fn the_clock_is_drawn_at_the_right_of_the_footer_and_the_light_theme_is_light() {
+    for &(w, h) in SCREENS {
+        let mut s = Shell::new(w, h);
+        s.set_name("");
+        let right = |s: &Shell| -> Vec<u32> {
+            let mut px = alloc::vec![0u32; (w * h) as usize];
+            s.draw(&mut Canvas::new(&mut px, w, h, w));
+            let m = s.metrics();
+            (m.h - m.bottom..m.h).flat_map(|y| (m.w / 2 + 40..m.w).map(move |x| (y * w + x) as usize)).map(|i| px[i]).collect()
+        };
+        assert!(right(&s).iter().all(|p| *p == theme::BACKGROUND), "{w}x{h}: no clock until the time is known");
+        assert!(s.set_clock(Some("13:05".into())));
+        assert!(!s.set_clock(Some("13:05".into())), "the same text is no change");
+        assert!(right(&s).iter().any(|p| *p == theme::FOREGROUND), "{w}x{h}: the clock");
+        s.set_look(theme::Palette::LIGHT, 2);
+        let light = right(&s);
+        assert!(light.iter().filter(|p| **p == 0xFFFFFF).count() > light.len() / 2, "{w}x{h}: a light footer");
+        assert!(light.iter().any(|p| *p == 0x000000), "{w}x{h}: with dark text");
     }
 }

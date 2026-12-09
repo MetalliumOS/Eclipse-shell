@@ -14,7 +14,7 @@ use eclipse_proto::ev;
 use eclipse_ui::fonts::Fonts;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::theme::Look;
 use metallium_gfx::{Canvas, Rect};
 use metallium_programs::fs::Fs;
 use metallium_programs::*;
@@ -54,7 +54,8 @@ struct Page {
     scrolling: bool,
     last: (i32, u32),
     speed: i32,
-    accent: usize,
+    /// The user's accent, theme and text size (SETTING events).
+    look: Look,
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -123,7 +124,7 @@ impl Page {
 
     fn content(&self) -> i32 {
         let m = Metrics::for_screen(self.w, self.h);
-        let f = Fonts::for_metrics(&m);
+        let f = self.look.fonts(&m);
         match &self.view {
             View::List => {
                 let rows = self.entries.len() as i32 + self.has_up() as i32;
@@ -143,7 +144,7 @@ impl Page {
 
     fn open_file(&mut self, path: &str) {
         let m = Metrics::for_screen(self.w, self.h);
-        let f = Fonts::for_metrics(&m);
+        let f = self.look.fonts(&m);
         let max_w = self.w - 2 * m.margin;
         let shown = match metallium_programs::fs::read(path) {
             Err(_) => Err("This file could not be read."),
@@ -205,7 +206,7 @@ impl Page {
             return;
         }
         let m = Metrics::for_screen(self.w, self.h);
-        let f = Fonts::for_metrics(&m);
+        let f = self.look.fonts(&m);
         let rel = y - self.scroll.pixel() - self.head(&m, &f);
         if rel < 0 {
             return;
@@ -230,11 +231,12 @@ impl Page {
 
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
-        let f = Fonts::for_metrics(&m);
-        let accent = ACCENTS[self.accent % ACCENTS.len()];
+        let f = self.look.fonts(&m);
+        let accent = self.look.accent();
+        let pal = self.look.pal();
         let oy = self.scroll.pixel();
         let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), theme::BACKGROUND);
+        c.fill(c.bounds(), pal.background);
         let head = self.head(&m, &f);
         let (title, sub) = match &self.view {
             View::List => (
@@ -243,11 +245,11 @@ impl Page {
             ),
             View::File(p, _, _) => (String::from(p.rsplit('/').next().unwrap_or("File")), p.clone()),
         };
-        c.label(m.margin, m.margin + oy, f.title, theme::FOREGROUND, 255, &title);
+        c.label(m.margin, m.margin + oy, f.title, pal.foreground, 255, &title);
         let sub_y = m.margin + f.title.line_height() + 4 + oy;
         let n = f.small.fit(&sub, self.w - 2 * m.margin);
         let shown: String = sub.chars().take(n).collect();
-        c.label(m.margin, sub_y, f.small, theme::SUBTLE, 255, &shown);
+        c.label(m.margin, sub_y, f.small, pal.subtle, 255, &shown);
         match &self.view {
             View::List => {
                 let rh = self.row_h(&f);
@@ -260,25 +262,25 @@ impl Page {
                     let x = m.margin + 22;
                     let n = f.body.fit(name, self.w - x - m.margin);
                     let name: String = name.chars().take(n).collect();
-                    c.label(x, y + 9, f.body, theme::FOREGROUND, 255, &name);
-                    c.label(x, y + 9 + f.body.line_height() + 2, f.small, theme::SUBTLE, 255, detail);
+                    c.label(x, y + 9, f.body, pal.foreground, 255, &name);
+                    c.label(x, y + 9 + f.body.line_height() + 2, f.small, pal.subtle, 255, detail);
                 };
                 if self.has_up() {
-                    row(&mut c, y, theme::SUBTLE, "..", "up one folder");
+                    row(&mut c, y, pal.subtle, "..", "up one folder");
                     y += rh;
                 }
                 for e in &self.entries {
                     if e.dir {
                         row(&mut c, y, accent, &e.name, "folder");
                     } else {
-                        row(&mut c, y, theme::SUBTLE, &e.name, &human(e.size));
+                        row(&mut c, y, pal.subtle, &e.name, &human(e.size));
                     }
                     y += rh;
                 }
                 if let Some(e) = self.error {
                     c.label(m.margin, y, f.body, ERR, 255, &format!("Cannot list this folder (error {e})"));
                 } else if self.entries.is_empty() {
-                    c.label(m.margin, y + 8, f.body, theme::SUBTLE, 255, "This folder is empty.");
+                    c.label(m.margin, y + 8, f.body, pal.subtle, 255, "This folder is empty.");
                 }
             }
             View::File(_, Ok(lines), cut) => {
@@ -288,11 +290,11 @@ impl Page {
                     if y + lh < 0 || y > self.h {
                         continue;
                     }
-                    c.label(m.margin, y, f.mono, theme::FOREGROUND, 255, l);
+                    c.label(m.margin, y, f.mono, pal.foreground, 255, l);
                 }
                 if *cut {
                     let y = head + oy + lines.len() as i32 * lh;
-                    c.label(m.margin, y, f.small, theme::SUBTLE, 255, "(only the first 4 KiB are shown)");
+                    c.label(m.margin, y, f.small, pal.subtle, 255, "(only the first 4 KiB are shown)");
                 }
             }
             View::File(_, Err(why), _) => {
@@ -325,7 +327,7 @@ fn main(_c: &Ctx) -> u64 {
         scrolling: false,
         last: (0, 0),
         speed: 0,
-        accent: 6,
+        look: Look::with_accent(6),
     };
     page.load();
     let mut redraw = true;
@@ -375,8 +377,9 @@ fn main(_c: &Ctx) -> u64 {
                     redraw = true;
                 }
                 ev::SETTING => {
-                    if e.a == eclipse_proto::setting::ACCENT {
-                        page.accent = e.b as usize;
+                    if page.look.apply(e.a, e.b) {
+                        // (the text size changes the rows' height)
+                        page.fit();
                         redraw = true;
                     }
                 }

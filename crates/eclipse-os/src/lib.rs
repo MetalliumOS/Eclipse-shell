@@ -154,6 +154,12 @@ impl Host for OsHost {
         svc(CLOCK, 0, 0, 0, 0, 0)[0] / 1_000_000
     }
 
+    fn wall_ms(&self) -> Option<u64> {
+        // CLOCK op 1: nanoseconds since 1970; negative where there is no real-time clock
+        let ns = svc(CLOCK, 1, 0, 0, 0, 0)[0];
+        ((ns as i64) > 0).then_some(ns / 1_000_000)
+    }
+
     fn attention(&mut self) {
         metallium_driver_rt::println!("[eclipse] attention key");
     }

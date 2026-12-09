@@ -1,95 +1,152 @@
-//! settings: the first real page behind a tile. The device name (a text field that asks for the on-screen keyboard), the accent colour (a row of swatches), and what the machine is.
-//! Both choices are kept in `/data` (`store`); the terminal follows them. The page scrolls by dragging.
+//! settings: the Settings page. A list of sections (Personalise, Display, Sound, Network, ...); a tap opens one, Back (or the "Settings" line over its title) comes
+//! back. Each section is a form (`eclipse_ui::form`): what the system can do changes at once for every program (the compositor passes it on as SETTING events)
+//! and is kept in `/data/settings.conf` (`conf`); what it cannot do yet is shown dimmed with a note saying so. The page scrolls by dragging.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
+use eclipse_proto::setting as k;
 use eclipse_proto::{ev, want};
 use eclipse_ui::fonts::Fonts;
+use eclipse_ui::form::{Form, Hit, Row};
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::theme::{Palette, ACCENTS};
 use eclipse_ui::widgets::{Outcome, TextField};
 use metallium_gfx::{Canvas, Rect};
 use metallium_programs::*;
 
 #[allow(dead_code)]
-#[path = "../store.rs"]
-mod store;
+#[path = "../conf.rs"]
+mod conf;
+#[allow(dead_code)]
+#[path = "../settings/sections.rs"]
+mod sections;
 #[allow(dead_code)]
 #[path = "../sysinfo.rs"]
 mod sysinfo;
 
+use sections::{Facts, Id, Section};
+
 /// A press that moved less than this (pixels) is a tap, not the start of a scroll.
 const SLOP: i32 = 12;
+/// The time-zone stepper moves by half an hour.
+const ZONE_STEP: i32 = 30;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Index,
+    Section(Section),
+}
 
 struct Page {
     w: i32,
     h: i32,
+    view: View,
+    conf: conf::Conf,
+    /// The numeric settings, by key (what the compositor was last told).
+    values: [u32; k::KEY_LIMIT],
     name: TextField,
     /// The name as last saved and announced: the field is saved when it loses the keyboard if it differs.
     name_saved: String,
-    accent: usize,
+    saved: Option<bool>,
+    facts: Facts,
+    /// The minute the facts were made in (the clock is redrawn when it changes).
+    facts_minute: u64,
     scroll: Scroller,
     /// Where the pointer went down (page coordinates), whether it has become a scroll, and the last point and time for the speed.
     press: Option<(i32, i32)>,
     scrolling: bool,
     last: (i32, u32),
     speed: i32,
-    saved: Option<bool>,
     /// The whole display (the page is the part above the bar).
     screen: (i32, i32),
 }
 
-/// The geometry of the page for the current size, with `y` still unscrolled.
+/// The geometry of the page for the current size and view, with `y` still unscrolled.
 struct Layout {
     m: Metrics,
     f: Fonts,
-    field: Rect,
-    swatches: [Rect; 8],
-    about_y: i32,
-    row_h: i32,
+    /// The "Settings" line over a section's title (a tap goes back).
+    crumb: Option<Rect>,
+    title_y: i32,
+    /// Personalise only: the name field and the accent swatches.
+    field: Option<Rect>,
+    swatches: Vec<Rect>,
+    /// Where the form starts.
+    form_y: i32,
     content: i32,
 }
 
+/// Milliseconds since 1970 (UTC), if the machine knows the date.
+fn wall_ms() -> Option<u64> {
+    let t = metallium_programs::time::SystemTime::now()?;
+    Some(t.duration_since(metallium_programs::time::UNIX_EPOCH).as_millis() as u64)
+}
+
 impl Page {
+    fn v(&self, key: u32) -> u32 {
+        self.values.get(key as usize).copied().unwrap_or(0)
+    }
+
+    fn pal(&self) -> Palette {
+        Palette::new(self.v(k::THEME), self.v(k::HIGH_CONTRAST) != 0)
+    }
+
+    fn accent(&self) -> u32 {
+        ACCENTS[self.v(k::ACCENT) as usize % ACCENTS.len()]
+    }
+
+    fn form(&self, l: &Layout) -> Form {
+        Form { x: l.m.margin, w: self.w - 2 * l.m.margin, fonts: l.f, pal: self.pal(), accent: self.accent() }
+    }
+
+    fn rows(&self) -> Vec<(Id, Row<'_>)> {
+        match self.view {
+            View::Index => sections::index(),
+            View::Section(s) => sections::rows(s, &|key| self.v(key), &self.facts),
+        }
+    }
+
     fn layout(&self) -> Layout {
         let m = Metrics::for_screen(self.w, self.h);
-        let f = Fonts::for_metrics(&m);
+        let f = Fonts::sized(&m, self.v(k::TEXT_SIZE));
         let mut y = m.margin;
-        y += f.small.line_height() + 6; // the "Device name" heading
-        let field_h = (f.body.line_height() * 2).max(56);
-        let field = Rect::new(m.margin, y, self.w - 2 * m.margin, field_h);
-        y += field_h + m.margin;
-        y += f.small.line_height() + 6; // the "Accent colour" heading
-        let per_row = if self.w > self.h { 8 } else { 4 };
-        let size = ((self.w - 2 * m.margin - (per_row - 1) * m.gutter) / per_row).clamp(36, 96);
-        let mut swatches = [Rect::new(0, 0, 0, 0); 8];
-        for (i, s) in swatches.iter_mut().enumerate() {
-            let (col, row) = (i as i32 % per_row, i as i32 / per_row);
-            *s = Rect::new(
-                m.margin + col * (size + m.gutter),
-                y + row * (size + m.gutter),
-                size,
-                size,
-            );
+        let crumb = match self.view {
+            View::Index => None,
+            View::Section(_) => {
+                let r = Rect::new(m.margin, y, f.small.width("< Settings") + 16, f.small.line_height() + 8);
+                y += r.h;
+                Some(r)
+            }
+        };
+        let title_y = y;
+        y += f.title.line_height() + m.margin / 2;
+        let mut field = None;
+        let mut swatches = Vec::new();
+        if self.view == View::Section(Section::Personalise) {
+            y += f.small.line_height() + 6; // the "Device name" heading
+            let field_h = (f.body.line_height() * 2).max(56);
+            field = Some(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
+            y += field_h + f.small.line_height() + 8; // (room for "Saved" under it)
+            y += f.small.line_height() + 6; // the "Accent colour" heading
+            let per_row = if self.w > self.h { 8 } else { 4 };
+            let size = ((self.w - 2 * m.margin - (per_row - 1) * m.gutter) / per_row).clamp(36, 96);
+            for i in 0..ACCENTS.len() as i32 {
+                let (col, row) = (i % per_row, i / per_row);
+                swatches.push(Rect::new(m.margin + col * (size + m.gutter), y + row * (size + m.gutter), size, size));
+            }
+            y += (ACCENTS.len() as i32 + per_row - 1) / per_row * (size + m.gutter) - m.gutter + m.margin / 2;
         }
-        y += (8 + per_row - 1) / per_row * (size + m.gutter) + m.margin - m.gutter;
-        let about_y = y;
-        let row_h = f.body.line_height() + f.small.line_height() + 14;
-        let content = about_y + f.small.line_height() + 6 + 8 * row_h + m.margin;
-        Layout {
-            m,
-            f,
-            field,
-            swatches,
-            about_y,
-            row_h,
-            content,
-        }
+        let mut l = Layout { m, f, crumb, title_y, field, swatches, form_y: y, content: 0 };
+        let rows = self.rows();
+        let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
+        l.content = y + self.form(&l).total(&only) + m.margin;
+        l
     }
 
     fn fit_scroll(&mut self) {
@@ -97,88 +154,131 @@ impl Page {
         self.scroll.set_content(l.content, self.h);
     }
 
-    fn draw(&self, px: &mut [u32]) {
-        let l = self.layout();
-        let oy = self.scroll.pixel();
-        let accent = ACCENTS[self.accent];
-        let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), theme::BACKGROUND);
-        let heading = |c: &mut Canvas, y: i32, s: &str| {
-            c.label(l.m.margin, y + oy, l.f.small, theme::SUBTLE, 255, s);
-        };
-        heading(&mut c, l.m.margin, "Device name");
-        let field = Rect::new(l.field.x, l.field.y + oy, l.field.w, l.field.h);
-        self.name
-            .draw(&mut c, field, l.f.body, accent, store::DEFAULT_NAME);
-        if let Some(ok) = self.saved {
-            let s = if ok { "Saved" } else { "Could not save" };
-            c.label_right(
-                self.w - l.m.margin,
-                l.field.bottom() + 4 + oy,
-                l.f.small,
-                if ok { ACCENTS[1] } else { 0xFF5555 },
-                255,
-                s,
-            );
-        }
-        heading(
-            &mut c,
-            l.swatches[0].y - l.f.small.line_height() - 6,
-            "Accent colour",
-        );
-        for (i, s) in l.swatches.iter().enumerate() {
-            let r = Rect::new(s.x, s.y + oy, s.w, s.h);
-            c.fill(r, ACCENTS[i]);
-            if i == self.accent {
-                // the chosen swatch: a white frame
-                let t = 3;
-                for b in [
-                    Rect::new(r.x, r.y, r.w, t),
-                    Rect::new(r.x, r.bottom() - t, r.w, t),
-                    Rect::new(r.x, r.y, t, r.h),
-                    Rect::new(r.right() - t, r.y, t, r.h),
-                ] {
-                    c.fill(b, theme::FOREGROUND);
-                }
-            }
-        }
-        heading(&mut c, l.about_y, "About");
-        let mut y = l.about_y + l.f.small.line_height() + 6;
-        for (k, v) in sysinfo::rows(self.screen) {
-            c.label(l.m.margin, y + oy, l.f.small, theme::SUBTLE, 255, k);
-            c.label(
-                l.m.margin,
-                y + l.f.small.line_height() + 2 + oy,
-                l.f.body,
-                theme::FOREGROUND,
-                255,
-                &v,
-            );
-            y += l.row_h;
+    /// Read what the rows show from the system again.
+    fn refresh_facts(&mut self) {
+        let zone = k::zone_minutes(self.v(k::TIME_ZONE));
+        let now = wall_ms();
+        self.facts.time = now.map(|t| (eclipse_ui::time::clock_text(t, zone, self.v(k::CLOCK_24H) != 0), eclipse_ui::time::date_text(t, zone)));
+        self.facts_minute = now.map_or(0, |t| t / 60_000);
+        self.facts.zone = eclipse_ui::time::zone_text(zone);
+        self.facts.about = sysinfo::rows(self.screen);
+        if self.view == View::Section(Section::Network) {
+            self.facts.ethernet = ethernet();
         }
     }
 
-    /// A tap at page point (x, y). Returns whether the keyboard should be up, the accent the user picked, if they did, and whether the name field was left.
-    fn tap(&mut self, x: i32, y: i32) -> (bool, Option<usize>, bool) {
+    fn open(&mut self, v: View) {
+        self.view = v;
+        self.refresh_facts();
+        self.scroll = Scroller::new(0, self.h, 0);
+        self.fit_scroll();
+    }
+
+    fn draw(&self, px: &mut [u32]) {
+        let l = self.layout();
+        let pal = self.pal();
+        let accent = self.accent();
+        let oy = self.scroll.pixel();
+        let mut c = Canvas::new(px, self.w, self.h, self.w);
+        c.fill(c.bounds(), pal.background);
+        if let Some(r) = l.crumb {
+            c.label(r.x, r.y + 4 + oy, l.f.small, pal.subtle, 255, "< Settings");
+        }
+        let title = match self.view {
+            View::Index => "Settings",
+            View::Section(s) => s.title(),
+        };
+        c.label(l.m.margin, l.title_y + oy, l.f.title, pal.foreground, 255, title);
+        if let Some(field) = l.field {
+            let heading = |c: &mut Canvas, y: i32, s: &str| {
+                c.label(l.m.margin, y + oy, l.f.small, accent, 255, s);
+            };
+            heading(&mut c, field.y - l.f.small.line_height() - 6, "Device name");
+            self.name.draw_in(&mut c, field.translate(0, oy), l.f.body, accent, conf::DEFAULT_NAME, &pal);
+            if let Some(ok) = self.saved {
+                let s = if ok { "Saved" } else { "Could not save" };
+                c.label_right(self.w - l.m.margin, field.bottom() + 4 + oy, l.f.small, if ok { ACCENTS[1] } else { 0xE51400 }, 255, s);
+            }
+            if let Some(first) = l.swatches.first() {
+                heading(&mut c, first.y - l.f.small.line_height() - 6, "Accent colour");
+            }
+            for (i, s) in l.swatches.iter().enumerate() {
+                let r = s.translate(0, oy);
+                c.fill(r, ACCENTS[i]);
+                if i == self.v(k::ACCENT) as usize {
+                    // the chosen swatch: a frame in the text colour
+                    let t = 3;
+                    for b in [Rect::new(r.x, r.y, r.w, t), Rect::new(r.x, r.bottom() - t, r.w, t), Rect::new(r.x, r.y, t, r.h), Rect::new(r.right() - t, r.y, t, r.h)] {
+                        c.fill(b, pal.foreground);
+                    }
+                }
+            }
+        }
+        let rows = self.rows();
+        let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
+        self.form(&l).draw(&mut c, &only, l.form_y + oy);
+    }
+
+    /// Change a numeric setting: keep it, and tell the compositor (which tells everyone).
+    fn set(&mut self, conn: &mut Connection, t: &mut OsTransport, key: u32, value: u32) {
+        if self.v(key) == value {
+            return;
+        }
+        self.values[key as usize] = value;
+        self.conf.set_number(key, value);
+        if let Err(e) = conn.set_setting(t, key, value) {
+            println!("[settings] the compositor refused setting {key} = {value}: {e}");
+        }
+        if matches!(key, k::TIME_ZONE | k::CLOCK_24H) {
+            self.refresh_facts();
+        }
+    }
+
+    /// A tap at page point (x, y). Returns whether the keyboard should be up, and whether the name field was left.
+    fn tap(&mut self, conn: &mut Connection, t: &mut OsTransport, x: i32, y: i32) -> (bool, bool) {
         let l = self.layout();
         let y = y - self.scroll.pixel();
-        if l.field.contains(x, y) {
+        if let Some(f) = l.field.filter(|f| f.contains(x, y)) {
             self.name.focused = true;
-            self.name.tap(l.f.body, x - l.field.x - l.field.h / 4);
+            self.name.tap(l.f.body, x - f.x - f.h / 4);
             self.saved = None;
-            return (true, None, false);
+            return (true, false);
         }
         let leaving = self.name.focused;
         self.name.focused = false;
-        let mut picked = None;
-        for (i, s) in l.swatches.iter().enumerate() {
-            if s.contains(x, y) {
-                self.accent = i;
-                self.saved = Some(store::save_accent(i));
-                picked = Some(i);
-            }
+        if l.crumb.is_some_and(|r| r.inflate(8).contains(x, y)) {
+            self.open(View::Index);
+            return (false, leaving);
         }
-        (false, picked, leaving)
+        if let Some(i) = l.swatches.iter().position(|s| s.contains(x, y)) {
+            self.set(conn, t, k::ACCENT, i as u32);
+            return (false, leaving);
+        }
+        let found = {
+            let rows = self.rows();
+            let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
+            self.form(&l).hit(&only, l.form_y, x, y).map(|(i, hit)| (rows[i].0, hit))
+        };
+        let Some((id, hit)) = found else { return (false, leaving) };
+        let flip = |p: &Page, key: u32| (p.v(key) == 0) as u32;
+        match (id, hit) {
+            (Id::Open(s), _) => self.open(View::Section(s)),
+            (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
+            (Id::Timeout, Hit::Choose(n)) => self.set(conn, t, k::SCREEN_TIMEOUT, sections::TIMEOUTS[n].0),
+            (Id::TextSize, Hit::Choose(n)) => self.set(conn, t, k::TEXT_SIZE, n as u32),
+            (Id::ReduceMotion, Hit::Toggle) => self.set(conn, t, k::REDUCE_MOTION, flip(self, k::REDUCE_MOTION)),
+            (Id::HighContrast, Hit::Toggle) => self.set(conn, t, k::HIGH_CONTRAST, flip(self, k::HIGH_CONTRAST)),
+            (Id::Clock24, Hit::Toggle) => self.set(conn, t, k::CLOCK_24H, flip(self, k::CLOCK_24H)),
+            (Id::Zone, Hit::Step(d)) => {
+                let (lo, hi) = (k::zone_minutes(0), k::zone_minutes(k::ZONE_MAX));
+                let next = eclipse_ui::time::zone_step(k::zone_minutes(self.v(k::TIME_ZONE)), d, ZONE_STEP, lo, hi);
+                self.set(conn, t, k::TIME_ZONE, k::zone_value(next));
+            }
+            _ => {}
+        }
+        // (the text size changes every height on the page)
+        self.fit_scroll();
+        (false, leaving)
     }
 
     /// The field lost the keyboard (Enter, a tap elsewhere, Back, Home, closing): keep what was typed. Returns the name to tell the compositor, if it changed. An empty name
@@ -193,7 +293,7 @@ impl Page {
         if typed == self.name_saved {
             return None;
         }
-        let ok = store::save_name(&typed);
+        let ok = self.conf.set_name(&typed);
         self.saved = Some(ok);
         if ok {
             self.name_saved = typed.clone();
@@ -201,6 +301,24 @@ impl Page {
         } else {
             None
         }
+    }
+}
+
+/// The Ethernet connection as rows, from the network service.
+fn ethernet() -> Vec<(&'static str, String)> {
+    use metallium_programs::io::ErrorKind;
+    match metallium_programs::net::config() {
+        Ok(c) => {
+            let prefix = u32::from_be_bytes(c.mask.0).count_ones();
+            let mut rows = alloc::vec![("Status", String::from("Connected")), ("Address", alloc::format!("{}/{prefix}", c.addr))];
+            rows.push(("Gateway", c.gateway.map_or(String::from("None"), |g| alloc::format!("{g}"))));
+            rows.push(("Name server", c.dns.map_or(String::from("None"), |d| alloc::format!("{d}"))));
+            rows.push(("Configured by", String::from("DHCP")));
+            rows
+        }
+        Err(e) if e.kind == ErrorKind::AddrNotAvailable => alloc::vec![("Status", String::from("Waiting for an address (DHCP)"))],
+        Err(e) if e.kind == ErrorKind::PermissionDenied => alloc::vec![("Status", String::from("Settings may not ask the network service"))],
+        Err(e) => alloc::vec![("Status", alloc::format!("No network ({e:?})"))],
     }
 }
 
@@ -215,21 +333,31 @@ fn main(_c: &Ctx) -> u64 {
         return 2;
     };
     let _ = conn.set_title(&mut t, num, "Settings");
+    let conf = conf::Conf::load();
+    let mut values = [0u32; k::KEY_LIMIT];
+    for (_, key) in conf::NUMBERS {
+        values[key as usize] = conf.number(key);
+    }
+    let name = conf.name();
     let mut page = Page {
         w: sw as i32,
         h: sh as i32,
-        name: TextField::with_text(store::NAME_MAX, &store::load_name()),
-        name_saved: store::load_name(),
-        accent: store::load_accent(),
+        view: View::Index,
+        conf,
+        values,
+        name: TextField::with_text(conf::NAME_MAX, &name),
+        name_saved: name,
+        saved: None,
+        facts: Facts::default(),
+        facts_minute: 0,
         scroll: Scroller::new(0, sh as i32, 0),
         press: None,
         scrolling: false,
         last: (0, 0),
         speed: 0,
-        saved: None,
         screen: (sw as i32, sh as i32),
     };
-    page.fit_scroll();
+    page.open(View::Index);
     let mut redraw = true;
     loop {
         while let Some(e) = conn.next_event(&mut t) {
@@ -243,7 +371,7 @@ fn main(_c: &Ctx) -> u64 {
                 ev::POINTER_BUTTON if e.a == 1 && e.b == 1 => {
                     page.press = Some((e.c as i32, e.d as i32));
                     page.scrolling = false;
-                    page.last = (e.d as i32, e.time as u32);
+                    page.last = (e.d as i32, e.time);
                     page.speed = 0;
                 }
                 ev::POINTER_MOTION => {
@@ -253,10 +381,10 @@ fn main(_c: &Ctx) -> u64 {
                             page.scrolling = true;
                         }
                         if page.scrolling {
-                            let dt = (e.time as u32).saturating_sub(page.last.1).max(1) as i32;
+                            let dt = e.time.saturating_sub(page.last.1).max(1) as i32;
                             page.speed = (y - page.last.0) * 1000 / dt;
                             page.scroll.drag((y - page.last.0) * 256, sysinfo::now_ms());
-                            page.last = (y, e.time as u32);
+                            page.last = (y, e.time);
                             redraw = true;
                         }
                     }
@@ -266,7 +394,7 @@ fn main(_c: &Ctx) -> u64 {
                         if page.scrolling {
                             page.scroll.release(page.speed, sysinfo::now_ms());
                         } else {
-                            let (keyboard, picked, left_field) = page.tap(x, y);
+                            let (keyboard, left_field) = page.tap(&mut conn, &mut t, x, y);
                             if left_field {
                                 // (the field was left without Enter: it is saved all the same)
                                 page.name.focused = true;
@@ -274,36 +402,35 @@ fn main(_c: &Ctx) -> u64 {
                                     let _ = conn.set_name(&mut t, &n);
                                 }
                             }
-                            if let Some(i) = picked {
-                                let _ = conn.set_accent(&mut t, i as u32); // everyone follows
-                            }
-                            let _ = conn.want(
-                                &mut t,
-                                num,
-                                if keyboard {
-                                    want::TEXT_INPUT
-                                } else {
-                                    want::NO_TEXT_INPUT
-                                },
-                            );
+                            let _ = conn.want(&mut t, num, if keyboard { want::TEXT_INPUT } else { want::NO_TEXT_INPUT });
                         }
                         redraw = true;
                     }
                 }
-                ev::KEY if e.b != 0 && page.name.focused => {
-                    match page.name.key(e.a as u32, e.d as u32) {
-                        Outcome::Submit => {
-                            if let Some(n) = page.commit_name() {
-                                let _ = conn.set_name(&mut t, &n);
-                            }
-                            let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
-                            redraw = true;
+                ev::POINTER_WHEEL => {
+                    page.scroll.jump(e.a as i32 * 3 * 24);
+                    redraw = true;
+                }
+                ev::KEY if e.b != 0 && page.name.focused => match page.name.key(e.a, e.d) {
+                    Outcome::Submit => {
+                        if let Some(n) = page.commit_name() {
+                            let _ = conn.set_name(&mut t, &n);
                         }
-                        Outcome::Changed => {
-                            page.saved = None;
-                            redraw = true;
-                        }
-                        Outcome::Ignored => {}
+                        let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
+                        redraw = true;
+                    }
+                    Outcome::Changed => {
+                        page.saved = None;
+                        redraw = true;
+                    }
+                    Outcome::Ignored => {}
+                },
+                // another program (settingsd at login) set something: show it
+                ev::SETTING if e.a != k::NAME && (e.a as usize) < k::KEY_LIMIT => {
+                    if page.values[e.a as usize] != e.b {
+                        page.values[e.a as usize] = e.b;
+                        page.fit_scroll();
+                        redraw = true;
                     }
                 }
                 // the shell hid the keyboard (Back, Home, another page): the field is done
@@ -317,11 +444,22 @@ fn main(_c: &Ctx) -> u64 {
                     if let Some(n) = page.commit_name() {
                         let _ = conn.set_name(&mut t, &n);
                     }
-                    conn.destroy(&mut t, num);
-                    return 0;
+                    if page.view != View::Index {
+                        // Back from a section: the list of sections
+                        page.open(View::Index);
+                        redraw = true;
+                    } else {
+                        conn.destroy(&mut t, num);
+                        return 0;
+                    }
                 }
                 _ => {}
             }
+        }
+        // the clock on Date & time follows the minute
+        if page.view == View::Section(Section::DateTime) && wall_ms().map_or(0, |t| t / 60_000) != page.facts_minute {
+            page.refresh_facts();
+            redraw = true;
         }
         let moving = page.scroll.tick(sysinfo::now_ms());
         if redraw || moving {
@@ -331,7 +469,14 @@ fn main(_c: &Ctx) -> u64 {
                 redraw = false;
             }
         }
-        conn.wait(&mut t, if page.scroll.moving() { 16 } else { 0 });
+        let wait = if page.scroll.moving() {
+            16
+        } else if page.view == View::Section(Section::DateTime) {
+            1000
+        } else {
+            0
+        };
+        conn.wait(&mut t, wait);
     }
 }
 

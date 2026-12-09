@@ -17,6 +17,8 @@ pub struct SimHost {
     programs: BTreeMap<Task, Program>,
     dead: Vec<Task>,
     pub now: u64,
+    /// The wall clock (ms since 1970) at `now` = 0; `None`: the machine does not know the date.
+    pub wall: Option<u64>,
     /// Program → the id the program manager would give it (`Host::is_program`).
     pub program_ids: BTreeMap<Program, String>,
     pub attentions: u32,
@@ -87,6 +89,9 @@ impl Host for SimHost {
     }
     fn now_ms(&self) -> u64 {
         self.now
+    }
+    fn wall_ms(&self) -> Option<u64> {
+        self.wall.map(|w| w + self.now)
     }
     fn attention(&mut self) {
         self.attentions += 1;
