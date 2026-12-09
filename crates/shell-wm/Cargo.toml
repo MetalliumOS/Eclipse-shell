@@ -8,14 +8,14 @@ description = "The shell's window policy: every program is a full-screen page; t
 [dependencies]
 shell-core = { path = "../shell-core" }
 eclipse-server = { path = "../eclipse-server" }
-eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
-eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
-metallium-gfx = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
-metallium-input = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
+eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
+eclipse-ui = { path = "../../../Eclipse-ui/crates/eclipse-ui" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+metallium-input = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
 
 [dev-dependencies]
 eclipse-server = { path = "../eclipse-server", features = ["sim"] }
-eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client" }
+eclipse-client = { path = "../../../Eclipse-ui/crates/eclipse-client" }
 
 [lints]
 workspace = true

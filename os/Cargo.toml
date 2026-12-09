@@ -10,12 +10,12 @@ license = "Apache-2.0 OR MIT"
 
 [dependencies]
 # the OS Makefile points these at its own copies
-metallium-programs = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
-metallium-gfx = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
-eclipse-app = { path = "../../eclipse-ui/crates/eclipse-app" }
-eclipse-client = { path = "../../eclipse-ui/crates/eclipse-client" }
-eclipse-proto = { path = "../../eclipse-ui/crates/eclipse-proto" }
-eclipse-ui = { path = "../../eclipse-ui/crates/eclipse-ui" }
+metallium-programs = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+eclipse-app = { path = "../../Eclipse-ui/crates/eclipse-app" }
+eclipse-client = { path = "../../Eclipse-ui/crates/eclipse-client" }
+eclipse-proto = { path = "../../Eclipse-ui/crates/eclipse-proto" }
+eclipse-ui = { path = "../../Eclipse-ui/crates/eclipse-ui" }
 
 [profile.release]
 panic = "abort"

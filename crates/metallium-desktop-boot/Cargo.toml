@@ -3,12 +3,12 @@ name = "metallium-desktop-boot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "eclipse-shell's side of the Metallium-OS desktop contract (metallium-os docs/DESKTOP-INTERFACE.md): metallium_desktop_run"
+description = "eclipse-shell's side of the Metallium-OS desktop contract (Metallium-kernel docs/DESKTOP-INTERFACE.md): metallium_desktop_run"
 
 [dependencies]
 shell-wm = { path = "../shell-wm" }
 eclipse-os = { path = "../eclipse-os" }
-metallium-driver-rt = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
+metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
 
 [lints]
 workspace = true

@@ -11,13 +11,13 @@ sim = ["dep:eclipse-client", "std"]
 std = []
 
 [dependencies]
-eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
+eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
 # the 5x9 bitmap font (the error bar)
-metallium-gfx = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
-eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client", optional = true }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+eclipse-client = { path = "../../../Eclipse-ui/crates/eclipse-client", optional = true }
 
 [dev-dependencies]
-eclipse-client = { path = "../../../eclipse-ui/crates/eclipse-client" }
+eclipse-client = { path = "../../../Eclipse-ui/crates/eclipse-client" }
 
 [[test]]
 name = "sim"

@@ -1,7 +1,7 @@
-# eclipse-shell
+# Eclipse-shell
 
-The Metro-style desktop shell for [Metallium-OS](https://github.com/MetalliumOS/metallium-os): a status bar with the time, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
-It uses [eclipse-ui](https://github.com/MetalliumOS/eclipse-ui), which must sit next to this repository (`../eclipse-ui`).
+The Metro-style desktop shell for [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel): a status bar with the time, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
+It uses [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui), which must sit next to this repository (`../Eclipse-ui`).
 
 ## Screenshots
 
@@ -27,7 +27,7 @@ Captured from QEMU `virt` at 1024×768, on the system as it boots today.
 
 ```sh
 cargo test
-cd ../metallium-os && make run-window DESKTOP=../eclipse-shell GREETER=../metallium-greeter
+cd ../Metallium-kernel && make run-window DESKTOP=../Eclipse-shell GREETER=../Metallium-greeter
 ```
 
 Not done yet: live tiles (the tiles are plain colour tiles), an app bar, dual-screen pages.

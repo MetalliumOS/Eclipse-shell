@@ -6,10 +6,10 @@ license.workspace = true
 description = "The shell on Metallium-OS system calls: the compositor's Host, the screen task's loop, starting programs through the program manager"
 
 [dependencies]
-eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
+eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
 eclipse-server = { path = "../eclipse-server" }
 # the OS Makefile points this at its own copy when it builds a desktop
-metallium-driver-rt = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
+metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
 
 [lints]
 workspace = true
