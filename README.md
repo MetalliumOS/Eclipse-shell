@@ -1,6 +1,8 @@
 # Eclipse-shell
 
-> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium`.
+[![CI](https://github.com/MetalliumOS/Eclipse-shell/actions/workflows/ci.yml/badge.svg)](https://github.com/MetalliumOS/Eclipse-shell/actions/workflows/ci.yml)
+
+> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium-OS`.
 
 The Metro-style desktop shell for [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel): a status bar with the time, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
 It uses [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui), which must sit next to this repository (`../Eclipse-ui`).
