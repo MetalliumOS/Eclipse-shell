@@ -1,5 +1,7 @@
 # Eclipse-shell
 
+> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium`.
+
 The Metro-style desktop shell for [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel): a status bar with the time, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
 It uses [Eclipse-ui](https://github.com/MetalliumOS/Eclipse-ui), which must sit next to this repository (`../Eclipse-ui`).
 
@@ -18,7 +20,7 @@ Captured from QEMU `virt` at 1024×768, on the system as it boots today.
 |---|---|
 | `shell-core` | The start screen and program list (panorama of two pages, tiles, gestures, taps) and the status bar with its action center (`center`). No system calls; host-tested |
 | `shell-wm` | The page policy: every program is a full-screen page; the start screen is home; the page stack. Tested on the compositor's simulator |
-| `eclipse-server` | The compositor (forked from GlieseWM's): sessions, windows, buffers, the configure handshake, input routing, rendering |
+| `eclipse-server` | The compositor (forked from an earlier window manager's): sessions, windows, buffers, the configure handshake, input routing, rendering |
 | `eclipse-os` | The compositor on Metallium-OS system calls, the screen task's loop, starting programs through the program manager |
 | `metallium-desktop-boot` | The desktop contract (`docs/DESKTOP-INTERFACE.md` in Metallium-OS) |
 | `os/` | Programs: `welcome` (a first page), `settings` (device name, accent colour, About: kept in its own data directory, applied system-wide at login by its background ability `settingsd` and on every change through the compositor's SETTING events) and `terminal` (a full-screen command page: `ls`, `cat`, `cd`, `mkdir`, `rm`, ...; `permission = display` + `files`) |
@@ -32,4 +34,6 @@ cd ../Metallium-kernel && make run-window DESKTOP=../Eclipse-shell GREETER=../Me
 
 Not done yet: live tiles (the tiles are plain colour tiles), an app bar, dual-screen pages.
 
-License: Apache-2.0 OR MIT.
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
