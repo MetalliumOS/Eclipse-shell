@@ -23,4 +23,3 @@
 
 - Device name is at most 12 characters (`setting::NAME_MAX`): it travels in one event.
 - Programs cannot share files (per-program confinement); shared state goes through the compositor's settings and events.
-- GlieseWM has one uncommitted local `_control` edit in `crates/metallium-desktop-boot/src/lib.rs`.
