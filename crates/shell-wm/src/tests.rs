@@ -605,6 +605,25 @@ fn a_client_learns_every_setting_on_arrival_and_numbers_are_checked() {
 }
 
 #[test]
+fn the_bar_follows_the_theme() {
+    use eclipse_proto::setting as k;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    s.host.program_ids.insert(7, String::from("settings"));
+    s.render();
+    assert_eq!((s.pixel(10, BAR_Y), s.pixel(HOME_X, BAR_Y)), (nav::BAR_BG, 0xE6E6E6), "dark: a black bar with light icons");
+    a.conn.set_setting(&mut s.client(7), k::THEME, k::LIGHT).unwrap();
+    let _ = a.pump(&mut s, RED);
+    s.render();
+    assert_eq!((s.pixel(10, BAR_Y), s.pixel(HOME_X, BAR_Y)), (0xFFFFFF, 0x000000), "light: a white bar with black icons");
+    a.conn.set_setting(&mut s.client(7), k::THEME, k::DARK).unwrap();
+    let _ = a.pump(&mut s, RED);
+    s.render();
+    assert_eq!((s.pixel(10, BAR_Y), s.pixel(HOME_X, BAR_Y)), (nav::BAR_BG, 0xE6E6E6), "and dark again");
+}
+
+#[test]
 fn the_screen_goes_dark_after_the_timeout_and_the_waking_tap_is_not_a_tap() {
     use eclipse_proto::setting as k;
     let mut s = sim();

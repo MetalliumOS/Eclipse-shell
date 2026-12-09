@@ -709,7 +709,7 @@ impl Policy for PagePolicy {
         if show_kbd {
             osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()), &self.pal, eclipse_ui::theme::ACCENTS[self.accent % eclipse_ui::theme::ACCENTS.len()]);
         }
-        self.nav.draw(&mut canvas, self.pressed, self.kbd);
+        self.nav.draw(&mut canvas, self.pressed, self.kbd, &self.pal);
         self.center.draw_bar(&mut canvas);
         self.center.draw_panel(&mut canvas, self.nav.bar.y);
     }

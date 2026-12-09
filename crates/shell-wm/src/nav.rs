@@ -17,9 +17,19 @@ fn p(x: i32, y: i32) -> (i32, i32) {
     (x * 16, y * 16)
 }
 
+/// The bar's colours in the dark theme (a light theme takes them from its palette: see [`bar_colours`]).
 pub const BAR_BG: u32 = 0x000000;
 const ICON: u32 = 0xE6E6E6;
 const PRESSED: u32 = 0x3A3A3A;
+
+/// (background, icons, a pressed button) for a palette: fixed in the dark theme, the page's own colours in a light one, so the bar is part of the page in both.
+pub fn bar_colours(pal: &theme::Palette) -> (u32, u32, u32) {
+    if pal.background & 0xFF > 0x80 {
+        (pal.background, pal.foreground, pal.panel_active)
+    } else {
+        (BAR_BG, ICON, PRESSED)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
@@ -64,12 +74,13 @@ impl Nav {
     }
 
     /// `keyboard`: the on-screen keyboard is up, and Back will hide it (the triangle points down meanwhile).
-    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, keyboard: bool) {
-        c.fill(g(self.bar), BAR_BG);
+    pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, keyboard: bool, pal: &theme::Palette) {
+        let (bg, icon, pressed_bg) = bar_colours(pal);
+        c.fill(g(self.bar), bg);
         for b in [Button::Back, Button::Home, Button::Recents] {
             let cell = self.cell(b);
             if pressed == Some(b) {
-                c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, PRESSED, 255);
+                c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, pressed_bg, 255);
             }
             let (cx, cy) = (cell.x + cell.w / 2, cell.y + cell.h / 2);
             let r = (self.bar.h / 5).max(7);
@@ -80,12 +91,12 @@ impl Nav {
                     } else {
                         [p(cx + r * 2 / 3, cy - r), p(cx + r * 2 / 3, cy + r), p(cx - r, cy)]
                     };
-                    c.fill_poly(&poly, ICON, 255);
+                    c.fill_poly(&poly, icon, 255);
                 }
-                Button::Home => c.fill_disc(p(cx, cy), r * 9 / 10 * 16, ICON, 255),
+                Button::Home => c.fill_disc(p(cx, cy), r * 9 / 10 * 16, icon, 255),
                 Button::Recents => {
                     let sq = Rect::new(cx - r, cy - r, 2 * r, 2 * r);
-                    c.fill_round(g(sq), r / 4, ICON, 255);
+                    c.fill_round(g(sq), r / 4, icon, 255);
                 }
             }
         }
