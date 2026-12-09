@@ -19,6 +19,7 @@ use nav::{Button, Nav};
 pub mod nav;
 pub mod osk;
 use metallium_input::Phase;
+use shell_core::center::{self, Center, Outcome};
 use shell_core::{Action, Shell, APPS};
 
 /// evdev key numbers, the numbering of the input driver.
@@ -64,13 +65,46 @@ pub struct PagePolicy {
     kbd_repeat: u64,
     /// The user's accent colour (an index), as the compositor last told us.
     accent: usize,
+    /// The status bar across the top and the action center that comes down from it.
+    center: Center,
 }
 
 impl PagePolicy {
     pub fn new(w: i32, h: i32) -> PagePolicy {
         let nav = Nav::new(w, h);
         let u = nav.usable();
-        PagePolicy { shell: Shell::new(u.w, u.h), pages: Vec::new(), home: true, exec: Vec::new(), edge: None, down: false, nav, pressed: None, recents: false, card_drag: None, titles: Vec::new(), thumbs: Vec::new(), kbd: false, kbd_state: osk::State::default(), kbd_down: None, kbd_repeat: 0, accent: 0 }
+        let sb = center::bar_height(u.w, u.h, 0);
+        PagePolicy {
+            shell: Shell::with_inset(u.w, u.h, sb),
+            center: Center::new(u.w, u.h),
+            pages: Vec::new(),
+            home: true,
+            exec: Vec::new(),
+            edge: None,
+            down: false,
+            nav,
+            pressed: None,
+            recents: false,
+            card_drag: None,
+            titles: Vec::new(),
+            thumbs: Vec::new(),
+            kbd: false,
+            kbd_state: osk::State::default(),
+            kbd_down: None,
+            kbd_repeat: 0,
+            accent: 0,
+        }
+    }
+
+    pub fn center(&self) -> &Center {
+        &self.center
+    }
+
+    /// Where the recents view's cards go: between the status bar and the navigation bar.
+    pub fn recents_area(&self) -> Rect {
+        let u = self.nav.usable();
+        let top = self.center.bar.h;
+        Rect::new(0, top, u.w, u.h - top)
     }
 
     pub fn at_home(&self) -> bool {
@@ -85,14 +119,12 @@ impl PagePolicy {
         &self.pages
     }
 
-    /// Where pages go: above the navigation bar, and above the keyboard when it is up.
-    fn page_area(&self) -> Rect {
+    /// Where pages go: below the status bar, above the navigation bar, and above the keyboard when it is up.
+    pub fn page_area(&self) -> Rect {
         let u = self.nav.usable();
-        if self.kbd {
-            Rect::new(0, 0, u.w, u.h - osk::height(self.nav.bar.w, self.nav.bar.bottom()))
-        } else {
-            u
-        }
+        let top = self.center.bar.h;
+        let kbd = if self.kbd { osk::height(self.nav.bar.w, self.nav.bar.bottom()) } else { 0 };
+        Rect::new(0, top, u.w, u.h - top - kbd)
     }
 
     fn kbd_area(&self) -> Rect {
@@ -186,7 +218,7 @@ impl PagePolicy {
     fn open_recents(&mut self, c: &mut Ctl<'_>) {
         // (before the pages are put away: the pictures are their last frames)
         let pages = self.recent_pages();
-        let cards = nav::cards(self.nav.usable(), pages.len());
+        let cards = nav::cards(self.recents_area(), pages.len());
         self.thumbs.clear();
         for (id, k) in pages.iter().zip(&cards) {
             let (w, h) = (k.card.w as usize, k.card.h as usize);
@@ -207,12 +239,16 @@ impl PagePolicy {
     /// Set the start screen's clock from the wall clock and the user's time settings. Returns whether its text changed (once a minute).
     fn update_clock(&mut self, c: &mut Ctl<'_>) -> bool {
         use eclipse_proto::setting as k;
-        let text = c.wall_ms().map(|ms| shell_core::clock_text(ms, k::zone_minutes(c.setting(k::TIME_ZONE)), c.setting(k::CLOCK_24H) != 0));
-        self.shell.set_clock(text)
+        let zone = k::zone_minutes(c.setting(k::TIME_ZONE));
+        let text = c.wall_ms().map(|ms| (shell_core::clock_text(ms, zone, c.setting(k::CLOCK_24H) != 0), eclipse_ui::time::date_text(ms, zone)));
+        self.center.set_time(text)
     }
 
     fn back(&mut self, c: &mut Ctl<'_>) {
-        if self.kbd {
+        if self.center.is_open() {
+            self.center.close();
+            self.redraw(c);
+        } else if self.kbd {
             self.set_keyboard(c, false); // Back hides the keyboard first
         } else if self.recents {
             self.go_home(c);
@@ -247,6 +283,10 @@ impl PagePolicy {
     }
 
     fn press(&mut self, c: &mut Ctl<'_>, b: Button) {
+        if self.center.is_open() && b != Button::Back {
+            // Home or Recents with the action center down: it goes up first, and the button then does what it does
+            self.center.close();
+        }
         match b {
             Button::Back => self.back(c),
             Button::Home => self.go_home(c),
@@ -285,6 +325,42 @@ impl PagePolicy {
             self.shell.toast(alloc::format!("{} is not available yet", APPS[i].name), now);
         }
         self.redraw(c);
+    }
+}
+
+impl PagePolicy {
+    /// Do what a tile, a list row or a quick action asked for.
+    fn act(&mut self, c: &mut Ctl<'_>, a: Action) {
+        match a {
+            Action::Launch(i) => self.tapped(c, i),
+            Action::OpenSettings => {
+                if let Some(i) = Shell::tile_of_program("settings") {
+                    self.tapped(c, i);
+                }
+            }
+            Action::Logout => self.exec.push(AgentRequest::Logout),
+            Action::SwitchUser => self.exec.push(AgentRequest::SwitchUser),
+            Action::Shutdown => self.exec.push(AgentRequest::Exit),
+            Action::Bootloader => self.exec.push(AgentRequest::Bootloader),
+        }
+    }
+
+    /// The colours the shell and the status bar draw with, from the compositor's settings.
+    fn apply_look(&mut self, c: &mut Ctl<'_>) {
+        use eclipse_proto::setting as k;
+        let pal = eclipse_ui::theme::Palette::new(c.setting(k::THEME), c.setting(k::HIGH_CONTRAST) != 0);
+        let text = c.setting(k::TEXT_SIZE);
+        self.shell.set_look(pal, text);
+        let before = self.center.bar.h;
+        self.center.set_look(pal, self.accent, text);
+        if self.center.bar.h != before {
+            // a taller or shorter status bar: the start screen and the pages move to stay below it
+            self.shell.set_inset(self.center.bar.h);
+            let area = self.page_area();
+            for p in self.pages.clone() {
+                c.place(p, area, 0, state::FULLSCREEN);
+            }
+        }
     }
 }
 
@@ -338,12 +414,10 @@ impl Policy for PagePolicy {
             k::ACCENT => {
                 self.accent = c.accent() as usize;
                 self.shell.set_accent(self.accent);
+                self.apply_look(c);
             }
-            k::NAME => self.shell.set_name(&c.device_name()),
-            k::THEME | k::HIGH_CONTRAST | k::TEXT_SIZE => {
-                let pal = eclipse_ui::theme::Palette::new(c.setting(k::THEME), c.setting(k::HIGH_CONTRAST) != 0);
-                self.shell.set_look(pal, c.setting(k::TEXT_SIZE));
-            }
+            k::NAME => self.center.set_name(&c.device_name()),
+            k::THEME | k::HIGH_CONTRAST | k::TEXT_SIZE => self.apply_look(c),
             k::CLOCK_24H | k::TIME_ZONE => {
                 self.update_clock(c);
             }
@@ -362,12 +436,16 @@ impl Policy for PagePolicy {
     fn key(&mut self, c: &mut Ctl<'_>, code: u16, down: bool, repeat: bool, _mods: u32) -> bool {
         match code {
             keys::HOME | keys::LEFT_META => {
+                if down && !repeat && self.center.is_open() {
+                    self.center.close();
+                    self.redraw(c);
+                }
                 if down && !repeat && !self.home {
                     self.go_home(c);
                 }
                 true
             }
-            keys::ESC if !self.home || self.recents => {
+            keys::ESC if !self.home || self.recents || self.center.is_open() => {
                 if down && !repeat {
                     self.back(c);
                 }
@@ -405,6 +483,19 @@ impl Policy for PagePolicy {
             }
             return true;
         }
+        // the status bar and the action center come before the keyboard, the start screen and the pages
+        match self.center.pointer(Some(down), x, y, now) {
+            Outcome::Pass => {}
+            Outcome::Used => {
+                self.redraw(c);
+                return true;
+            }
+            Outcome::Act(a) => {
+                self.act(c, a);
+                self.redraw(c);
+                return true;
+            }
+        }
         if self.kbd && !self.home {
             let area = self.kbd_area();
             if down && area.contains(x, y) {
@@ -426,7 +517,7 @@ impl Policy for PagePolicy {
         }
         if self.recents {
             let titles = self.recent_pages();
-            let cards = nav::cards(self.nav.usable(), titles.len());
+            let cards = nav::cards(self.recents_area(), titles.len());
             if down {
                 self.card_drag = cards.iter().position(|k| k.card.contains(x, y) && !k.close.contains(x, y)).map(|i| (i, y, 0));
                 if let Some(i) = cards.iter().position(|k| k.close.contains(x, y)) {
@@ -449,13 +540,8 @@ impl Policy for PagePolicy {
         if self.home {
             self.down = down;
             let phase = if down { Phase::Down } else { Phase::Up };
-            match self.shell.pointer(&shell_core::pointer(x, y, phase, now), now) {
-                Some(Action::Launch(i)) => self.tapped(c, i),
-                Some(Action::Logout) => self.exec.push(AgentRequest::Logout),
-                Some(Action::SwitchUser) => self.exec.push(AgentRequest::SwitchUser),
-                Some(Action::Shutdown) => self.exec.push(AgentRequest::Exit),
-                Some(Action::Bootloader) => self.exec.push(AgentRequest::Bootloader),
-                None => {}
+            if let Some(a) = self.shell.pointer(&shell_core::pointer(x, y, phase, now), now) {
+                self.act(c, a);
             }
             self.redraw(c);
             return true;
@@ -469,6 +555,9 @@ impl Policy for PagePolicy {
                 self.pressed = None;
                 self.go_home(c);
             }
+            return true;
+        }
+        if self.center.pointer(None, x, y, c.now_ms() as u32) != Outcome::Pass {
             return true;
         }
         if self.recents {
@@ -490,8 +579,14 @@ impl Policy for PagePolicy {
     }
 
     fn tick(&mut self, c: &mut Ctl<'_>, now_ms: u64) {
-        if self.update_clock(c) && self.home {
-            self.redraw(c);
+        if self.update_clock(c) {
+            // the time in the status bar (and in the open panel)
+            let r = if self.center.is_open() { self.center.panel() } else { self.center.bar };
+            c.damage(Rect::new(r.x, r.y, r.w, r.h));
+        }
+        if self.center.tick(now_ms as u32) {
+            let p = self.center.panel();
+            c.damage(Rect::new(p.x, p.y, p.w, p.h));
         }
         if self.kbd_down == Some(osk::Key::Back) && now_ms >= self.kbd_repeat {
             self.kbd_repeat = now_ms + 60;
@@ -514,7 +609,7 @@ impl Policy for PagePolicy {
             let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
             let lift = self.card_drag.map(|(i, _, up)| (i, up));
             let thumbs: Vec<Option<&nav::Thumb>> = self.recent_pages().iter().map(|p| self.thumbs.iter().find(|(w, _)| w == p).map(|(_, t)| t)).collect();
-            nav::draw_recents(&mut canvas, self.nav.usable(), &refs, &thumbs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
+            nav::draw_recents(&mut canvas, self.recents_area(), &refs, &thumbs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
         } else {
             self.shell.draw(&mut canvas);
         }
@@ -524,7 +619,9 @@ impl Policy for PagePolicy {
     fn paint_overlay(&mut self, fb: &mut [u32], stride: i32, clip: Rect) {
         let kbd = self.kbd_area();
         let show_kbd = self.kbd && !self.home;
-        if !clip.overlaps(&self.nav.bar) && !(show_kbd && clip.overlaps(&kbd)) {
+        let bar = self.center.bar;
+        let bar = Rect::new(bar.x, bar.y, bar.w, bar.h);
+        if !clip.overlaps(&self.nav.bar) && !(show_kbd && clip.overlaps(&kbd)) && !clip.overlaps(&bar) && !self.center.is_open() {
             return;
         }
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
@@ -533,6 +630,8 @@ impl Policy for PagePolicy {
             osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()), eclipse_ui::theme::ACCENTS[self.accent % eclipse_ui::theme::ACCENTS.len()]);
         }
         self.nav.draw(&mut canvas, self.pressed, self.kbd);
+        self.center.draw_bar(&mut canvas);
+        self.center.draw_panel(&mut canvas, self.nav.bar.y);
     }
 
     fn take_agent_requests(&mut self) -> Vec<AgentRequest> {

@@ -122,8 +122,11 @@ fn tapping_a_list_row_launches_it() {
     s.flip(0);
     settle(&mut s, 0);
     assert_eq!(s.page(), 1);
-    let m = *s.metrics();
-    assert_eq!(tap(&mut s, m.margin + 100, m.top + m.row * 2 + m.row / 2, 5000), Some(Action::Launch(2)));
+    // the list is in name order, so each row is found by its tile, not its place in APPS
+    for i in 0..APPS.len() {
+        let (x, y) = s.row_center(i);
+        assert_eq!(tap(&mut s, x, y, 5000 + i as u32 * 1000), Some(Action::Launch(i)), "{}", APPS[i].name);
+    }
 }
 
 #[test]
@@ -150,82 +153,77 @@ fn drawing_fits_the_canvas_on_every_screen() {
 }
 
 #[test]
-fn the_device_name_is_in_the_footer_in_the_accent_colour_on_every_screen() {
+fn the_program_list_is_in_name_order() {
+    let s = Shell::new(360, 640);
+    let names: Vec<&str> = s.order.iter().map(|&i| APPS[i].name).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    assert_eq!(names.len(), APPS.len());
+}
+
+#[test]
+fn the_arrow_under_the_tiles_opens_the_program_list() {
     for &(w, h) in SCREENS {
         let mut s = Shell::new(w, h);
-        let footer = |s: &Shell| -> Vec<u32> {
-            let mut px = alloc::vec![0u32; (w * h) as usize];
-            s.draw(&mut Canvas::new(&mut px, w, h, w));
-            let m = s.metrics();
-            // the left half of the footer, where the name goes (the dots are in the middle)
-            (m.h - m.bottom..m.h).flat_map(|y| (0..m.w / 2 - 40).map(move |x| (y * w + x) as usize)).map(|i| px[i]).collect()
-        };
-        s.set_name("");
-        let without = footer(&s);
-        assert!(without.iter().all(|p| *p == theme::BACKGROUND), "{w}x{h}: nothing without a name");
-        s.set_name("pocket-phone");
-        s.set_accent(2);
-        let with = footer(&s);
-        assert!(with.iter().any(|p| *p != theme::BACKGROUND), "{w}x{h}: the name is drawn");
-        assert!(with.iter().any(|p| p & 0xFF0000 > 0x800000 && p & 0x00FFFF < 0x002020), "{w}x{h}: and it is reddish, the accent 2");
-        // a name too long for the footer is cut, never drawn over the dots or off the left half
-        s.set_name("a-very-long-device-name-that-cannot-fit-in-the-footer-of-any-small-screen");
-        let long = footer(&s);
-        assert!(long.iter().any(|p| *p != theme::BACKGROUND), "{w}x{h}: a long name still shows");
+        let last = (0..APPS.len()).map(|i| s.tile_rect(i, 0).bottom()).max().unwrap();
+        assert!(s.arrow(0).y > last, "{w}x{h}: below the tiles");
+        assert!(s.arrow(0).right() <= w);
+        // scroll to the bottom so the arrow is on the screen, then tap it
+        let mut t = 0;
+        for _ in 0..8 {
+            swipe(&mut s, (w / 2, h * 4 / 5), (w / 2, h / 5), t);
+            t = settle(&mut s, t + 110);
+        }
+        let (x, y) = s.arrow_center();
+        assert!(y < h, "{w}x{h}: reachable by scrolling");
+        assert_eq!(tap(&mut s, x, y, t + 100), None);
+        settle(&mut s, t + 200);
+        assert_eq!(s.page(), 1, "{w}x{h}");
     }
 }
 
 #[test]
-fn the_session_buttons_sit_at_the_bottom_of_the_list_and_log_out_and_shut_down_need_two_taps() {
+fn the_content_starts_below_the_status_bar() {
+    for &(w, h) in SCREENS {
+        let s = Shell::with_inset(w, h, 40);
+        let plain = Shell::new(w, h);
+        assert_eq!(s.tile_rect(0, 0).y, plain.tile_rect(0, 0).y + 40, "{w}x{h}");
+    }
+}
+
+#[test]
+fn there_are_no_page_dots_or_footer_and_the_light_theme_is_light() {
     for &(w, h) in SCREENS {
         let mut s = Shell::new(w, h);
-        s.flip(0);
-        let t = settle(&mut s, 0);
-        let ox = s.pan.pixel();
-        let b = (0..SESSION_BUTTONS.len()).map(|i| s.button_rect(i, ox)).collect::<Vec<_>>();
-        let at = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
-        let (x, y) = at(b[1]);
-        assert_eq!(tap(&mut s, x, y, t + 100), Some(Action::SwitchUser), "{w}x{h}: one tap switches user");
-        let (x, y) = at(b[0]);
-        assert_eq!(tap(&mut s, x, y, t + 1000), None, "{w}x{h}: the first tap only arms");
-        assert_eq!(tap(&mut s, x, y, t + 1500), Some(Action::Logout), "{w}x{h}: the second does it");
-        assert_eq!(tap(&mut s, x, y, t + 2000), None, "{w}x{h}: and it is armed again from scratch");
-        s.tick(t + 2000 + ARM_MS + 1);
-        assert_eq!(tap(&mut s, x, y, t + 2000 + ARM_MS + 100), None, "{w}x{h}: a lapsed arming starts over");
-        let (x, y) = at(b[2]);
-        assert_eq!(tap(&mut s, x, y, t + 10_000), None, "{w}x{h}: shut down arms");
-        assert_eq!(tap(&mut s, x, y, t + 10_500), Some(Action::Shutdown), "{w}x{h}: and does it");
-        let (bx, by) = at(b[3]);
-        assert_eq!(tap(&mut s, bx, by, t + 15_000), None, "{w}x{h}: boot loader arms");
-        assert_eq!(tap(&mut s, bx, by, t + 15_500), Some(Action::Bootloader), "{w}x{h}: and does it");
-        // a tap on the other button in between disarms
-        let (lx, ly) = at(b[0]);
-        assert_eq!(tap(&mut s, x, y, t + 20_000), None);
-        assert_eq!(tap(&mut s, lx, ly, t + 20_100), None);
-        assert_eq!(tap(&mut s, x, y, t + 20_200), None, "{w}x{h}: arming another button forgets the first");
+        s.set_look(theme::Palette::LIGHT, 0);
         let mut px = alloc::vec![0u32; (w * h) as usize];
         s.draw(&mut Canvas::new(&mut px, w, h, w));
+        let m = *s.metrics();
+        // the bottom strip under the screen's last tile row is plain background: no dots, no name, no buttons
+        let bottom: Vec<u32> = (h - 6..h).flat_map(|y| (0..w).map(move |x| (y * w + x) as usize)).map(|i| px[i]).collect();
+        let tiles_end = (0..APPS.len()).map(|i| s.tile_rect(i, 0).bottom()).max().unwrap();
+        if tiles_end + m.margin < h - 6 {
+            assert!(bottom.iter().all(|p| *p == 0xFFFFFF), "{w}x{h}: an empty, light bottom");
+        }
+        assert!(px.iter().filter(|p| **p == 0xFFFFFF).count() > px.len() / 10, "{w}x{h}: a light background");
     }
 }
 
 #[test]
-fn the_clock_is_drawn_at_the_right_of_the_footer_and_the_light_theme_is_light() {
+fn the_text_size_changes_the_tile_names_and_the_list() {
     for &(w, h) in SCREENS {
-        let mut s = Shell::new(w, h);
-        s.set_name("");
-        let right = |s: &Shell| -> Vec<u32> {
+        let draw = |step: u32| {
+            let mut s = Shell::new(w, h);
+            s.set_look(theme::Palette::DARK, step);
             let mut px = alloc::vec![0u32; (w * h) as usize];
             s.draw(&mut Canvas::new(&mut px, w, h, w));
-            let m = s.metrics();
-            (m.h - m.bottom..m.h).flat_map(|y| (m.w / 2 + 40..m.w).map(move |x| (y * w + x) as usize)).map(|i| px[i]).collect()
+            px
         };
-        assert!(right(&s).iter().all(|p| *p == theme::BACKGROUND), "{w}x{h}: no clock until the time is known");
-        assert!(s.set_clock(Some("13:05".into())));
-        assert!(!s.set_clock(Some("13:05".into())), "the same text is no change");
-        assert!(right(&s).iter().any(|p| *p == theme::FOREGROUND), "{w}x{h}: the clock");
-        s.set_look(theme::Palette::LIGHT, 2);
-        let light = right(&s);
-        assert!(light.iter().filter(|p| **p == 0xFFFFFF).count() > light.len() / 2, "{w}x{h}: a light footer");
-        assert!(light.iter().any(|p| *p == 0x000000), "{w}x{h}: with dark text");
+        assert_ne!(draw(0), draw(2), "{w}x{h}: the start screen's text grows");
+        let mut s = Shell::new(w, h);
+        let row = s.row_h();
+        s.set_look(theme::Palette::DARK, 2);
+        assert!(s.row_h() > row, "{w}x{h}: list rows grow with the text");
     }
 }

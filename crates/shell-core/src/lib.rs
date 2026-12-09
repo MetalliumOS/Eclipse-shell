@@ -1,5 +1,7 @@
-//! The shell's state and drawing: a panorama of two pages (the start screen of tiles, the app list), swiped with a finger or dragged with a mouse. The start screen and
-//! the list scroll down; every size comes from `eclipse_ui::metrics::Metrics`, so the same code lays out a phone, a tablet and a monitor.
+//! The shell's state and drawing: a panorama of two pages, the start screen of tiles and the list of every program, swiped with a finger or dragged with a mouse.
+//! Both scroll down. A status bar runs across the top of the screen (the device name and the time); a tap or a pull down on it opens the action center (`center`),
+//! where the session's actions are (Settings, Switch user, Log out, Shut down, Boot loader). Every size comes from `eclipse_ui::metrics::Metrics`, so the same code
+//! lays out a phone, a tablet and a monitor.
 //! No system calls: the boot crate feeds it pointer events and the time, starts programs, and presents the pixels. Host-tested.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -7,15 +9,20 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod center;
+
 use alloc::string::String;
 use alloc::vec::Vec;
-use eclipse_ui::metrics::Metrics;
-use eclipse_ui::scroll::Scroller;
 use eclipse_ui::fonts::Fonts;
+use eclipse_ui::metrics::Metrics;
+use eclipse_ui::metro;
+use eclipse_ui::scroll::Scroller;
 use eclipse_ui::theme::{Palette, ACCENTS, ON_ACCENT};
 use eclipse_ui::tile::{self, Cell, TileSize};
 use metallium_gfx::{Canvas, Rect};
 use metallium_input::{Fx, Gesture, Phase, Pointer, Recognizer};
+
+pub use eclipse_ui::time::clock_text;
 
 /// A tile: its name, size and colour, and the program it starts (a program manager id), if it has one yet.
 pub struct App {
@@ -49,7 +56,9 @@ pub fn accent(i: usize) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Launch(usize),
-    /// End this session (asked twice: the first tap arms it).
+    /// Open the Settings program (from the action center).
+    OpenSettings,
+    /// End this session (asked twice).
     Logout,
     /// Leave this session running and go to another login.
     SwitchUser,
@@ -59,20 +68,16 @@ pub enum Action {
     Bootloader,
 }
 
-/// The session buttons along the bottom of the app list, left to right.
-pub const SESSION_BUTTONS: [(&str, Action); 4] = [("Log out", Action::Logout), ("Switch user", Action::SwitchUser), ("Shut down", Action::Shutdown), ("Boot loader", Action::Bootloader)];
-
-/// How long the first tap on Log out or Shut down stays armed (ms).
-const ARM_MS: u32 = 3000;
-
 /// How long a status line stays (ms).
 const TOAST_MS: u32 = 3500;
 
 pub struct Shell {
     m: Metrics,
+    /// Room kept at the top for the status bar (pixels); the content starts below it.
+    inset: i32,
     /// The two pages side by side: horizontal, snapping to a page.
     pan: Scroller,
-    /// The start screen and the app list each scroll down.
+    /// The start screen and the program list each scroll down.
     start: Scroller,
     list: Scroller,
     rec: Recognizer,
@@ -80,55 +85,69 @@ pub struct Shell {
     axis: Option<bool>,
     cells: Vec<Cell>,
     grid_rows: i32,
+    /// The tiles in the order of the program list (by name).
+    order: Vec<usize>,
     running: Vec<bool>,
     toast: Option<(String, u32)>,
     /// The user's accent colour (an index into the palette).
     accent_index: usize,
-    /// The device name, shown in the footer of the start screen.
-    name: String,
-    /// A session button tapped once, waiting for the second tap, and when it lapses.
-    armed: Option<(Action, u32)>,
     /// The user's colours and text size.
     pal: Palette,
     text_size: u32,
-    /// The time, shown at the right of the footer of the start screen (none where the machine does not know it).
-    clock: Option<String>,
 }
-
-pub use eclipse_ui::time::clock_text;
 
 impl Shell {
     pub fn new(w: i32, h: i32) -> Shell {
+        Shell::with_inset(w, h, 0)
+    }
+
+    /// A shell for an area `w` x `h` whose top `inset` pixels are covered (by the status bar).
+    pub fn with_inset(w: i32, h: i32, inset: i32) -> Shell {
         let m = Metrics::for_screen(w, h);
         let sizes: Vec<TileSize> = APPS.iter().map(|a| a.tile).collect();
         let mut cells = alloc::vec![Cell { col: 0, row: 0 }; sizes.len()];
         let grid_rows = tile::pack_rows(m.cols, &sizes, &mut cells);
-        let pitch = m.unit + m.gutter;
-        Shell {
+        let mut order: Vec<usize> = (0..APPS.len()).collect();
+        order.sort_by_key(|&i| APPS[i].name);
+        let mut s = Shell {
             pan: Scroller::new(2 * m.w, m.w, m.w),
-            start: Scroller::new(m.top + grid_rows * pitch + m.bottom, m.h, 0),
-            list: Scroller::new(m.top + APPS.len() as i32 * m.row + m.bottom + m.row, m.h, 0),
+            start: Scroller::new(0, m.h, 0),
+            list: Scroller::new(0, m.h, 0),
             rec: Recognizer::new(),
             axis: None,
             cells,
             grid_rows,
+            order,
             running: alloc::vec![false; APPS.len()],
             toast: None,
             accent_index: 0,
-            name: String::from("metallium"),
-            armed: None,
             pal: Palette::DARK,
             text_size: 0,
-            clock: None,
+            inset,
             m,
-        }
+        };
+        s.fit();
+        s
+    }
+
+    /// The scrollers' content heights for the current layout.
+    fn fit(&mut self) {
+        let start = self.arrow(0).bottom() - self.start.pixel() + self.m.bottom;
+        let list = self.list_top() + APPS.len() as i32 * self.row_h() + self.m.bottom;
+        self.start.set_content(start, self.m.h);
+        self.list.set_content(list, self.m.h);
     }
 
     pub fn metrics(&self) -> &Metrics {
         &self.m
     }
 
-    /// 0 = the start screen, 1 = the app list (the one the panorama is nearest to).
+    /// Where content starts: below the status bar, with the page's margin.
+    fn top(&self) -> i32 {
+        self.inset + self.m.top
+    }
+
+    /// 0 = the start screen, 1 = the program list (the one the panorama is nearest to).
     pub fn page(&self) -> usize {
         (-self.pan.pos + 128 * self.m.w) as usize / (256 * self.m.w as usize)
     }
@@ -137,7 +156,7 @@ impl Shell {
         self.pan.moving() || self.start.moving() || self.list.moving() || self.toast.is_some()
     }
 
-    /// Switch page with the keyboard (Tab).
+    /// Switch page (Tab, Back on the list, the arrow under the tiles).
     pub fn flip(&mut self, now: u32) {
         let v = if self.page() == 0 { -2500 } else { 2500 };
         self.pan.release(v, now);
@@ -162,13 +181,13 @@ impl Shell {
     pub fn set_look(&mut self, pal: Palette, text_size: u32) {
         self.pal = pal;
         self.text_size = text_size;
+        self.fit();
     }
 
-    /// The clock's text (`None`: no clock). Returns whether it changed.
-    pub fn set_clock(&mut self, text: Option<String>) -> bool {
-        let changed = self.clock != text;
-        self.clock = text;
-        changed
+    /// The status bar's height changed (the text size): the content moves down or up to stay below it.
+    pub fn set_inset(&mut self, inset: i32) {
+        self.inset = inset;
+        self.fit();
     }
 
     /// The faces the shell draws with, at the user's text size.
@@ -178,11 +197,6 @@ impl Shell {
 
     pub fn palette(&self) -> Palette {
         self.pal
-    }
-
-    /// The device name changed.
-    pub fn set_name(&mut self, name: &str) {
-        self.name = String::from(name);
     }
 
     /// The tile that starts program `id`, or the tile named `name`.
@@ -242,19 +256,12 @@ impl Shell {
                 None
             }
             Gesture::Tap { x, y } => {
-                let action = self.tap(x.round(), y.round())?;
-                if !matches!(action, Action::Logout | Action::Shutdown | Action::Bootloader) {
-                    self.armed = None;
-                    return Some(action);
+                let (x, y) = (x.round(), y.round());
+                if self.page() == 0 && self.arrow(self.pan.pixel()).inflate(8).contains(x, y) {
+                    self.flip(now);
+                    return None;
                 }
-                // the first tap arms the button, the second (within a few seconds) does it
-                if matches!(self.armed, Some((a, until)) if a == action && now < until) {
-                    self.armed = None;
-                    Some(action)
-                } else {
-                    self.armed = Some((action, now + ARM_MS));
-                    None
-                }
+                self.tap(x, y)
             }
             _ => None,
         }
@@ -267,62 +274,71 @@ impl Shell {
         if gone {
             self.toast = None;
         }
-        let lapsed = matches!(self.armed, Some((_, until)) if now >= until);
-        if lapsed {
-            self.armed = None;
-        }
-        moved || gone || lapsed
+        moved || gone
     }
 
     fn tap(&self, x: i32, y: i32) -> Option<Action> {
         let ox = self.pan.pixel();
         match self.page() {
             0 => (0..APPS.len()).find(|&i| self.tile_rect(i, ox).contains(x, y)).map(Action::Launch),
-            _ => {
-                if let Some(i) = self.button_at(x, y, ox) {
-                    return Some(SESSION_BUTTONS[i].1);
-                }
-                let row = (y - self.m.top - self.list.pixel()).div_euclid(self.m.row);
-                let on_list = (0..APPS.len() as i32).contains(&row) && y >= self.m.top && y < self.bar().y && x >= self.m.w + ox + self.m.margin;
-                on_list.then_some(Action::Launch(row as usize))
-            }
+            _ => (0..APPS.len()).find(|&k| self.row_rect(k, ox).contains(x, y)).map(|k| Action::Launch(self.order[k])),
         }
-    }
-
-    /// The strip of session buttons, pinned above the footer of the app list page.
-    fn bar(&self) -> Rect {
-        Rect::new(0, self.m.h - self.m.bottom - self.m.row, self.m.w, self.m.row)
-    }
-
-    fn button_rect(&self, i: usize, ox: i32) -> Rect {
-        let b = self.bar();
-        let w = b.w / SESSION_BUTTONS.len() as i32;
-        Rect::new(b.x + self.m.w + ox + i as i32 * w, b.y, w, b.h)
-    }
-
-    /// The middle of session button `i` while the list page is showing.
-    pub fn button_center(&self, i: usize) -> (i32, i32) {
-        let r = self.button_rect(i, -self.m.w);
-        (r.x + r.w / 2, r.y + r.h / 2)
-    }
-
-    fn button_at(&self, x: i32, y: i32, ox: i32) -> Option<usize> {
-        (0..SESSION_BUTTONS.len()).find(|&i| self.button_rect(i, ox).contains(x, y))
     }
 
     fn tile_rect(&self, i: usize, ox: i32) -> Rect {
         let m = &self.m;
         let (x, y, w, h) = tile::rect(self.cells[i], APPS[i].tile, m.unit, m.gutter);
-        Rect::new(m.margin + x + ox, m.top + y + self.start.pixel(), w, h)
+        Rect::new(m.margin + x + ox, self.top() + y + self.start.pixel(), w, h)
+    }
+
+    /// The "all programs" button under the tiles: a ring with an arrow, at the right.
+    fn arrow(&self, ox: i32) -> Rect {
+        let m = &self.m;
+        let d = (m.unit * 2 / 5).clamp(40, 64);
+        let y = self.top() + self.grid_rows * (m.unit + m.gutter) + m.gutter * 2;
+        Rect::new(m.margin + m.grid_w() - d + ox, y + self.start.pixel(), d, d)
+    }
+
+    /// The middle of the "all programs" button while the start screen shows.
+    pub fn arrow_center(&self) -> (i32, i32) {
+        let r = self.arrow(self.pan.pixel());
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    /// The program list's title, as every page's title is (`eclipse_ui::metro`): large and lowercase.
+    const LIST_TITLE: &'static str = "Programs";
+
+    fn list_top(&self) -> i32 {
+        metro::header(&self.m, &self.fonts(), self.top(), None, Self::LIST_TITLE).bottom
+    }
+
+    /// A list row: the screen's row height, grown by as much as the text size grows the names.
+    fn row_h(&self) -> i32 {
+        let normal = Fonts::for_metrics(&self.m).title.line_height();
+        self.m.row.max(normal + 20) + self.fonts().title.line_height() - normal
+    }
+
+    /// Row `k` of the program list (in name order).
+    fn row_rect(&self, k: usize, ox: i32) -> Rect {
+        let y = self.list_top() + self.list.pixel() + k as i32 * self.row_h();
+        Rect::new(self.m.w + ox + self.m.margin, y, self.m.w - 2 * self.m.margin, self.row_h())
+    }
+
+    /// The middle of the program list's row for tile `i` while the list shows.
+    pub fn row_center(&self, i: usize) -> (i32, i32) {
+        let k = self.order.iter().position(|&t| t == i).unwrap_or(0);
+        let r = self.row_rect(k, -self.m.w);
+        (r.x + r.w / 4, r.y + r.h / 2)
     }
 
     pub fn draw(&self, c: &mut Canvas) {
         let m = &self.m;
         let f = self.fonts();
         let pal = self.pal;
+        let accent = ACCENTS[self.accent_index];
         c.fill(c.bounds(), pal.background);
         let ox = self.pan.pixel();
-        // the start screen
+        // the start screen: the tiles, then the button to the program list
         for (i, app) in APPS.iter().enumerate() {
             let r = self.tile_rect(i, ox);
             if r.right() < 0 || r.x > m.w || r.bottom() < 0 || r.y > m.h {
@@ -331,65 +347,45 @@ impl Shell {
             c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
             let face = if app.tile == TileSize::Small { f.small } else { f.body };
             c.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face, ON_ACCENT, 255, app.name);
+            if self.running[i] {
+                // a page is open: a small bar in the top right corner
+                c.fill(Rect::new(r.right() - m.gutter - 14, r.y + m.gutter + 2, 14, 3), ON_ACCENT);
+            }
         }
-        // the app list: a page to the right
+        let a = self.arrow(ox);
+        if a.right() > 0 && a.x < m.w {
+            draw_arrow(c, a, pal.foreground, pal.background);
+        }
+        // the program list: a page to the right
         let lx = m.w + ox;
         if lx < m.w {
-            let oy = self.list.pixel();
-            let icon = m.row - 16;
-            for (i, app) in APPS.iter().enumerate() {
-                let y = m.top + oy + i as i32 * m.row;
-                if y < m.top - m.row || y > m.h {
+            let t = metro::lower(Self::LIST_TITLE);
+            c.label(lx + m.margin - 2, self.top() + self.list.pixel(), metro::title_face(&t, m.w - 2 * m.margin), pal.foreground, 255, &t);
+            let icon = (self.row_h() - 16).min(m.unit * 2 / 3);
+            for (k, &i) in self.order.iter().enumerate() {
+                let r = self.row_rect(k, ox);
+                if r.bottom() < 0 || r.y > m.h {
                     continue;
                 }
-                c.fill(Rect::new(m.margin + lx, y + 8, icon, icon), ACCENTS[app.accent % ACCENTS.len()]);
-                eclipse_ui::fonts::text_at(c, m.margin + lx + icon + m.margin / 2, y + m.row / 2, f.title, pal.foreground, app.name);
-            }
-        }
-        // the session buttons, pinned at the bottom of the list page: the first tap on Log out or Shut down arms it
-        if lx < m.w {
-            let b = self.bar();
-            c.fill(Rect::new(lx, b.y, b.w, b.h), pal.background);
-            c.fill(Rect::new(lx, b.y, b.w, 1), pal.line);
-            for (i, (label, action)) in SESSION_BUTTONS.iter().enumerate() {
-                let r = self.button_rect(i, ox);
-                let armed = matches!(self.armed, Some((a, _)) if a == *action);
-                if armed {
-                    c.fill(Rect::new(r.x + 4, r.y + 6, r.w - 8, r.h - 12), ACCENTS[self.accent_index]);
+                let app = &APPS[i];
+                let sq = Rect::new(r.x, r.y + (r.h - icon) / 2, icon, icon);
+                c.fill(sq, ACCENTS[app.accent % ACCENTS.len()]);
+                let initial: String = app.name.chars().take(1).collect();
+                c.label_centered(sq, f.body, ON_ACCENT, 255, &initial);
+                let tx = sq.right() + m.margin / 2;
+                eclipse_ui::fonts::text_at(c, tx, r.y + r.h / 2, f.title, pal.foreground, app.name);
+                if app.program.is_none() {
+                    let w = f.title.width(app.name);
+                    eclipse_ui::fonts::text_at(c, tx + w + 12, r.y + r.h / 2 + 2, f.small, pal.subtle, "coming soon");
                 }
-                let text = if armed { "Tap again" } else { *label };
-                // (the buttons share the width four ways: at a large text size the normal face keeps the labels inside them)
-                let face = if f.body.width(text) + 8 > r.w { Fonts::for_metrics(m).body } else { f.body };
-                let tw = face.width(text);
-                eclipse_ui::fonts::text_at(c, r.x + (r.w - tw) / 2, r.y + r.h / 2, face, if armed { ON_ACCENT } else { pal.foreground }, text);
-            }
-        }
-        // the footer: a strip the tiles scroll under, with the page dots
-        c.fill(Rect::new(0, m.h - m.bottom, m.w, m.bottom), pal.background);
-        for k in 0..2 {
-            let on = k == self.page();
-            let d = (m.bottom / 5).max(6);
-            c.fill(Rect::new(m.w / 2 - d * 3 / 2 + k as i32 * d * 2, m.h - m.bottom / 2 - d / 2, d, d), if on { ACCENTS[self.accent_index] } else { pal.line });
-        }
-        // the device name, in the accent colour, at the left of the footer (only on the start screen: it slides away with the page)
-        if ox > -m.w / 2 && !self.name.is_empty() {
-            let max = m.w / 2 - d_half(m) - m.margin;
-            let n = f.small.fit(&self.name, max.max(0));
-            let shown: String = self.name.chars().take(n).collect();
-            eclipse_ui::fonts::text_at(c, m.margin + ox, m.h - m.bottom / 2, f.small, ACCENTS[self.accent_index], &shown);
-        }
-        // the clock, at the right of the footer (also only on the start screen)
-        if let Some(t) = self.clock.as_deref().filter(|_| ox > -m.w / 2) {
-            let tw = f.small.width(t);
-            if tw <= m.w / 2 - d_half(m) - m.margin {
-                eclipse_ui::fonts::text_at(c, m.w - m.margin - tw + ox, m.h - m.bottom / 2, f.small, pal.foreground, t);
             }
         }
         // the status line
         if let Some((text, _)) = &self.toast {
             let h = f.body.line_height() + 2 * m.gutter + 8;
-            let r = Rect::new(0, m.h - m.bottom - h, m.w, h);
+            let r = Rect::new(0, m.h - h, m.w, h);
             c.fill(r, pal.panel);
+            c.fill(Rect::new(0, r.y, 4, h), accent);
             eclipse_ui::fonts::text_at(c, m.margin, r.y + h / 2, f.body, pal.foreground, text);
         }
     }
@@ -399,12 +395,22 @@ impl Shell {
     }
 }
 
-/// A pointer event for the recogniser from the boot crate's decoded input.
-/// Half the width of the page dots, so the device name stops short of them.
-fn d_half(m: &Metrics) -> i32 {
-    (m.bottom / 5).max(6) * 3 / 2
+/// A point in sixteenths of a pixel (the canvas's polygons, lines and discs).
+fn pt(x: i32, y: i32) -> (i32, i32) {
+    (x * 16, y * 16)
 }
 
+/// The "all programs" button: a ring with an arrow pointing right.
+fn draw_arrow(c: &mut Canvas, r: Rect, ink: u32, bg: u32) {
+    let (cx, cy, rr) = (r.x + r.w / 2, r.y + r.h / 2, r.w / 2);
+    c.fill_disc(pt(cx, cy), rr * 16, ink, 255);
+    c.fill_disc(pt(cx, cy), (rr - 3) * 16, bg, 255);
+    let a = rr / 2;
+    c.line(pt(cx - a, cy), pt(cx + a - 2, cy), 3 * 16, ink, 255);
+    c.fill_poly(&[pt(cx + a - 8, cy - 7), pt(cx + a + 2, cy), pt(cx + a - 8, cy + 7)], ink, 255);
+}
+
+/// A pointer event for the recogniser from the boot crate's decoded input.
 pub fn pointer(x: i32, y: i32, phase: Phase, now: u32) -> Pointer {
     let down = matches!(phase, Phase::Down | Phase::Move);
     Pointer {

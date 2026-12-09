@@ -119,7 +119,9 @@ impl Page {
 
     /// The height of the title block above the rows.
     fn head(&self, m: &Metrics, f: &Fonts) -> i32 {
-        m.margin + f.title.line_height() + f.small.line_height() + 14
+        // the Metro header, as everywhere in the system: "FILES", then the folder or file in large type (its own case: names are case-sensitive), then its path
+        let (title, _) = self.title_sub();
+        m.margin + f.small.line_height() + 6 + eclipse_ui::metro::title_face(&title, self.w - 2 * m.margin).line_height() + f.small.line_height() + 14
     }
 
     fn content(&self) -> i32 {
@@ -229,6 +231,17 @@ impl Page {
         }
     }
 
+    /// The page's title (the folder or file shown) and the line under it (its path).
+    fn title_sub(&self) -> (String, String) {
+        match &self.view {
+            View::List => (
+                String::from(if self.cwd == "/" { "Files" } else { self.cwd.rsplit('/').next().unwrap_or("Files") }),
+                self.cwd.clone(),
+            ),
+            View::File(p, _, _) => (String::from(p.rsplit('/').next().unwrap_or("File")), p.clone()),
+        }
+    }
+
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
         let f = self.look.fonts(&m);
@@ -238,15 +251,13 @@ impl Page {
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), pal.background);
         let head = self.head(&m, &f);
-        let (title, sub) = match &self.view {
-            View::List => (
-                String::from(if self.cwd == "/" { "Files" } else { self.cwd.rsplit('/').next().unwrap_or("Files") }),
-                self.cwd.clone(),
-            ),
-            View::File(p, _, _) => (String::from(p.rsplit('/').next().unwrap_or("File")), p.clone()),
-        };
-        c.label(m.margin, m.margin + oy, f.title, pal.foreground, 255, &title);
-        let sub_y = m.margin + f.title.line_height() + 4 + oy;
+        let (title, sub) = self.title_sub();
+        c.label(m.margin, m.margin + oy, f.small, pal.foreground, 255, "FILES");
+        let face = eclipse_ui::metro::title_face(&title, self.w - 2 * m.margin);
+        let ty = m.margin + f.small.line_height() + 6 + oy;
+        let tn = face.fit(&title, self.w - 2 * m.margin);
+        c.label(m.margin - 2, ty, face, pal.foreground, 255, &title.chars().take(tn).collect::<String>());
+        let sub_y = ty + face.line_height() + 4;
         let n = f.small.fit(&sub, self.w - 2 * m.margin);
         let shown: String = sub.chars().take(n).collect();
         c.label(m.margin, sub_y, f.small, pal.subtle, 255, &shown);

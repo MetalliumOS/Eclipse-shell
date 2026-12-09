@@ -115,17 +115,11 @@ impl Page {
     fn layout(&self) -> Layout {
         let m = Metrics::for_screen(self.w, self.h);
         let f = Fonts::sized(&m, self.v(k::TEXT_SIZE));
-        let mut y = m.margin;
-        let crumb = match self.view {
-            View::Index => None,
-            View::Section(_) => {
-                let r = Rect::new(m.margin, y, f.small.width("< Settings") + 16, f.small.line_height() + 8);
-                y += r.h;
-                Some(r)
-            }
-        };
-        let title_y = y;
-        y += f.title.line_height() + m.margin / 2;
+        // the Metro header, as everywhere in the system: "SETTINGS" over a section's title (a tap on it goes back), the title alone on the index
+        let title_y = m.margin;
+        let h = eclipse_ui::metro::header(&m, &f, title_y, self.caps(), self.title());
+        let crumb = h.caps;
+        let mut y = h.bottom;
         let mut field = None;
         let mut swatches = Vec::new();
         if self.view == View::Section(Section::Personalise) {
@@ -147,6 +141,21 @@ impl Page {
         let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
         l.content = y + self.form(&l).total(&only) + m.margin;
         l
+    }
+
+    /// The small line over the title: the program's name, on a section's page.
+    fn caps(&self) -> Option<&'static str> {
+        match self.view {
+            View::Index => None,
+            View::Section(_) => Some("Settings"),
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.view {
+            View::Index => "Settings",
+            View::Section(s) => s.title(),
+        }
     }
 
     fn fit_scroll(&mut self) {
@@ -181,14 +190,8 @@ impl Page {
         let oy = self.scroll.pixel();
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), pal.background);
-        if let Some(r) = l.crumb {
-            c.label(r.x, r.y + 4 + oy, l.f.small, pal.subtle, 255, "< Settings");
-        }
-        let title = match self.view {
-            View::Index => "Settings",
-            View::Section(s) => s.title(),
-        };
-        c.label(l.m.margin, l.title_y + oy, l.f.title, pal.foreground, 255, title);
+        let h = eclipse_ui::metro::header(&l.m, &l.f, l.title_y + oy, self.caps(), self.title());
+        eclipse_ui::metro::draw_header(&mut c, &l.m, &l.f, &pal, &h, l.title_y + oy, self.caps(), self.title());
         if let Some(field) = l.field {
             let heading = |c: &mut Canvas, y: i32, s: &str| {
                 c.label(l.m.margin, y + oy, l.f.small, accent, 255, s);

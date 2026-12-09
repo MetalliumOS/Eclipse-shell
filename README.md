@@ -1,11 +1,11 @@
 # eclipse-shell
 
-The Metro-style desktop shell for [Metallium-OS](https://github.com/anthonydarkoonx/metallium-os): a start screen of tiles and an app list, swiped with a finger or dragged with a mouse (Tab flips pages for testing); the screen scales from phones to monitors.
+The Metro-style desktop shell for [Metallium-OS](https://github.com/anthonydarkoonx/metallium-os): a status bar, a start screen of tiles and a list of every program, swiped with a finger or dragged with a mouse (Tab flips pages for testing), and an action center that comes down from the status bar with tiles for the session's actions (Switch user, Log out, Shut down, Boot loader) and Settings; the screen scales from phones to monitors.
 It uses [eclipse-ui](https://github.com/anthonydarkoonx/eclipse-ui), which must sit next to this repository (`../eclipse-ui`).
 
 | Crate | What it is |
 |---|---|
-| `shell-core` | The start screen and app list: panorama of two pages, tiles, gestures, taps. No system calls; host-tested |
+| `shell-core` | The start screen and program list (panorama of two pages, tiles, gestures, taps) and the status bar with its action center (`center`). No system calls; host-tested |
 | `shell-wm` | The page policy: every program is a full-screen page; the start screen is home; the page stack. Tested on the compositor's simulator |
 | `eclipse-server` | The compositor (forked from GlieseWM's): sessions, windows, buffers, the configure handshake, input routing, rendering |
 | `eclipse-os` | The compositor on Metallium-OS system calls, the screen task's loop, starting programs through the program manager |

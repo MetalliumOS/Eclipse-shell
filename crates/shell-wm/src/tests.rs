@@ -24,7 +24,7 @@ fn sim() -> Sim {
 
 fn tile_center(_sim: &mut Sim, i: usize) -> (i32, i32) {
     // the policy is inside the server: ask a fresh shell of the same size (nothing has scrolled)
-    Shell::new(W, H - nav::bar_height(H)).tile_center(i)
+    PagePolicy::new(W, H).shell().tile_center(i)
 }
 
 fn press(sim: &mut Sim, x: i32, y: i32) {
@@ -68,7 +68,8 @@ fn a_program_opens_as_a_full_screen_page_with_no_border() {
     let mut a = Painter::connect(&mut s, 7);
     a.window(&mut s, 300, 200, RED, "Welcome");
     s.render();
-    for (x, y) in [(0, 0), (W - 1, 0), (0, USABLE - 1), (W - 20, USABLE - 20), (W / 2, H / 2)] {
+    let top = PagePolicy::new(W, H).page_area().y;
+    for (x, y) in [(0, top), (W - 1, top), (0, USABLE - 1), (W - 20, USABLE - 20), (W / 2, H / 2)] {
         assert_eq!(s.pixel(x, y), RED, "({x},{y}) belongs to the page");
     }
 }
@@ -212,7 +213,7 @@ fn recents_lists_the_pages_and_a_card_opens_one() {
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
     s.render();
-    let cards = nav::cards(Rect::new(0, 0, W, USABLE), 2);
+    let cards = nav::cards(PagePolicy::new(W, H).recents_area(), 2);
     // newest first: the first card is Terminal, the second Welcome
     let first = cards[0].card.center();
     let second = cards[1].card.center();
@@ -233,7 +234,7 @@ fn a_card_cross_closes_its_page() {
     a.window(&mut s, 300, 200, RED, "Welcome");
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
-    let cross = nav::cards(Rect::new(0, 0, W, USABLE), 1)[0].close.center();
+    let cross = nav::cards(PagePolicy::new(W, H).recents_area(), 1)[0].close.center();
     tap(&mut s, cross.0, cross.1);
     let seen = a.pump(&mut s, RED);
     assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "{seen:?}");
@@ -260,9 +261,10 @@ fn a_page_asking_for_text_input_shows_the_keyboard_and_shrinks() {
     s.render();
     let k = kbd_area();
     assert_ne!(s.pixel(k.x + 2, k.y + 2), RED, "the keyboard is drawn over the page's old area");
-    assert_eq!(s.pixel(10, 10), RED, "the page is still above it");
+    let top = PagePolicy::new(W, H).page_area().y;
+    assert_eq!(s.pixel(10, top + 10), RED, "the page is still above it");
     let seen = a.pump(&mut s, RED);
-    assert!(seen.iter().any(|e| e.kind == ev::CONFIGURE && e.b as i32 == k.y), "the page was resized to end above the keyboard: {seen:?}");
+    assert!(seen.iter().any(|e| e.kind == ev::CONFIGURE && e.b as i32 == k.y - top), "the page was resized to end above the keyboard: {seen:?}");
 }
 
 #[test]
@@ -437,7 +439,7 @@ fn a_card_dragged_up_is_dismissed_and_a_short_drag_is_not() {
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
     s.render();
-    let first = nav::cards(Rect::new(0, 0, W, USABLE), 1)[0].card.center();
+    let first = nav::cards(PagePolicy::new(W, H).recents_area(), 1)[0].card.center();
     let _ = a.pump(&mut s, RED);
     // a short drag springs back: nothing is closed and the page was not opened
     press(&mut s, first.0, first.1);
@@ -508,42 +510,73 @@ fn only_the_settings_program_may_change_the_accent_or_the_name() {
     assert_eq!((accent, name.as_deref()), (Some(4), Some("mine")), "the others hear it");
 }
 
-/// Show the app list page (a swipe left across the start screen), where the session buttons are.
-fn to_the_list(sim: &mut Sim) {
-    press(sim, W - 100, 300);
-    for k in 1..=10 {
-        sim.input(Input::Motion { x: W - 100 - k * 80, y: 300 });
-        sim.advance(16);
-    }
-    release(sim);
-    sim.advance(800);
-}
-
-fn button(sim: &mut Sim, i: usize) {
-    let (x, y) = Shell::new(W, H - nav::bar_height(H)).button_center(i);
+/// Open the action center (a tap on the status bar) and tap quick action `a`.
+fn quick(sim: &mut Sim, a: Action) {
+    let p = PagePolicy::new(W, H);
+    let (bx, by) = p.center().bar_center();
+    tap(sim, bx, by);
+    let i = shell_core::center::QUICK.iter().position(|q| q.1 == a).unwrap();
+    let (x, y) = p.center().tile_center(i);
     tap(sim, x, y);
 }
 
 #[test]
-fn log_out_and_shut_down_need_two_taps_and_switch_user_one_and_a_refusal_is_said() {
+fn the_session_actions_are_in_the_action_center_and_the_risky_ones_need_two_taps() {
     let mut s = sim();
     s.host.sessions_to_end = true;
-    to_the_list(&mut s);
-    button(&mut s, 1);
+    quick(&mut s, Action::SwitchUser);
     assert_eq!((s.host.switches, s.host.logouts), (1, 0), "switch user is one tap");
-    button(&mut s, 0);
+    quick(&mut s, Action::Logout);
     assert_eq!(s.host.logouts, 0, "the first tap on log out only arms it");
-    button(&mut s, 0);
+    let i = shell_core::center::QUICK.iter().position(|q| q.1 == Action::Logout).unwrap();
+    let (x, y) = PagePolicy::new(W, H).center().tile_center(i);
+    tap(&mut s, x, y);
     assert_eq!(s.host.logouts, 1, "the second does it");
-    button(&mut s, 2);
+    quick(&mut s, Action::Shutdown);
     assert!(s.host.power_calls.is_empty());
-    button(&mut s, 2);
+    let i = shell_core::center::QUICK.iter().position(|q| q.1 == Action::Shutdown).unwrap();
+    let (x, y) = PagePolicy::new(W, H).center().tile_center(i);
+    tap(&mut s, x, y);
     assert_eq!(s.host.power_calls, alloc::vec![0], "shut down is switch-off");
-    // where there is nothing to log out of, the user is told
-    s.host.sessions_to_end = false;
-    button(&mut s, 0);
-    button(&mut s, 0);
-    assert_eq!(s.host.logouts, 2, "the refused log out was still asked for");
+}
+
+#[test]
+fn the_action_center_opens_over_a_page_which_never_sees_the_taps_and_back_closes_it() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    let _ = a.pump(&mut s, RED);
+    let p = PagePolicy::new(W, H);
+    let (bx, by) = p.center().bar_center();
+    tap(&mut s, bx, by);
+    s.render();
+    let panel = p.center().panel();
+    assert_ne!(s.pixel(W / 2, panel.bottom() - 4), RED, "the panel covers the page");
+    // a tap inside the panel (not on a tile) and Back: neither reaches the page
+    tap(&mut s, W - 10, panel.bottom() - 10);
+    key(&mut s, keys::ESC);
+    let seen = a.pump(&mut s, RED);
+    assert!(!seen.iter().any(|e| e.kind == ev::POINTER_BUTTON || e.kind == ev::CLOSE_REQUEST), "{seen:?}");
+    s.render();
+    assert_eq!(s.pixel(W / 2, panel.bottom() - 4), RED, "Back put it away, the page is whole again");
+    // the settings quick action opens Settings
+    quick(&mut s, Action::OpenSettings);
+    assert_eq!(s.server.take_launches(), alloc::vec![String::from("settings#1")]);
+}
+
+#[test]
+fn pages_start_below_the_status_bar() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Welcome");
+    let _ = a.pump(&mut s, RED);
+    let area = PagePolicy::new(W, H).page_area();
+    assert!(area.y > 0 && area.bottom() == USABLE);
+    let (_, _, _, r, _) = s.server.windows().into_iter().find(|w| w.2 == n).unwrap();
+    assert_eq!((r.y, r.h), (area.y, area.h));
+    s.render();
+    assert_ne!(s.pixel(W / 2, area.y / 2), RED, "the bar is drawn over the top");
+    assert_eq!(s.pixel(W / 2, area.y + 4), RED);
 }
 
 #[test]
@@ -631,4 +664,22 @@ fn the_toolkit_follows_the_same_setting_keys_as_the_protocol() {
     use eclipse_ui::theme::keys as ui;
     use eclipse_proto::setting as p;
     assert_eq!((ui::ACCENT, ui::THEME, ui::TEXT_SIZE, ui::HIGH_CONTRAST), (p::ACCENT, p::THEME, p::TEXT_SIZE, p::HIGH_CONTRAST));
+}
+
+#[test]
+fn a_larger_text_size_makes_the_status_bar_taller_and_pages_move_down() {
+    use eclipse_proto::setting as k;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let n = a.window(&mut s, 300, 200, RED, "Welcome");
+    s.host.program_ids.insert(7, String::from("settings"));
+    let _ = a.pump(&mut s, RED);
+    let top = |s: &Sim| s.server.windows().into_iter().find(|w| w.2 == n).unwrap().3.y;
+    let before = top(&s);
+    a.conn.set_setting(&mut s.client(7), k::TEXT_SIZE, 2).unwrap();
+    let _ = a.pump(&mut s, RED);
+    assert!(top(&s) > before, "the page starts lower: {} -> {}", before, top(&s));
+    s.render();
+    assert_ne!(s.pixel(W / 2, top(&s) - 2), RED, "the bar covers what is above it");
+    assert_eq!(s.pixel(W / 2, top(&s) + 4), RED);
 }
