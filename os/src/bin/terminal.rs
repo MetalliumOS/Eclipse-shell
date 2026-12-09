@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use eclipse_app::OsTransport;
 use eclipse_client::Connection;
 use eclipse_proto::{ev, want};
-use eclipse_ui::fonts::Fonts;
+use eclipse_ui::fonts;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Tail;
 use eclipse_ui::theme::{self, Look};
@@ -83,8 +83,9 @@ impl Term {
         self.lines.drain(..extra);
     }
 
-    fn face(&self) -> &'static metallium_gfx::typeface::Face {
-        Fonts::for_metrics(&Metrics::for_screen(self.w, self.h)).mono
+    /// The terminal's size in percent of its face (it follows the user's text size).
+    fn scale(&self) -> i32 {
+        fonts::mono_scale(&Metrics::for_screen(self.w, self.h), self.look.text_size)
     }
 
     fn run(&mut self, line: &str) {
@@ -184,14 +185,14 @@ impl Term {
 
     fn cols(&self) -> i32 {
         let m = Metrics::for_screen(self.w, self.h);
-        (self.w - 2 * m.margin) / self.face().width("M").max(1)
+        (self.w - 2 * m.margin) / fonts::mono_cell(self.scale()).0
     }
 
-    /// The text area: the face, the cell size, the columns, and the top and height of the view.
+    /// The text area: the size of the text (percent), the cell size, the columns, and the top and height of the view.
     fn grid(
         &self,
     ) -> (
-        &'static metallium_gfx::typeface::Face,
+        i32,
         i32,
         i32,
         usize,
@@ -199,11 +200,12 @@ impl Term {
         i32,
     ) {
         let m = Metrics::for_screen(self.w, self.h);
-        let face = self.face();
-        let (cw, ch) = (face.width("M").max(1), face.line_height() + 3);
+        let scale = self.scale();
+        let (cw, line) = fonts::mono_cell(scale);
+        let ch = line + 3;
         let cols = self.cols().max(1) as usize;
         (
-            face,
+            scale,
             cw,
             ch,
             cols,
@@ -272,7 +274,7 @@ impl Term {
 
     fn draw(&self, px: &mut [u32]) {
         let m = Metrics::for_screen(self.w, self.h);
-        let (face, cw, ch, cols, top, view) = self.grid();
+        let (scale, cw, ch, cols, top, view) = self.grid();
         let mut c = Canvas::new(px, self.w, self.h, self.w);
         c.fill(c.bounds(), self.look.pal().background);
         let (rows, first_prompt) = self.rows();
@@ -287,7 +289,7 @@ impl Term {
                 continue;
             }
             if *slice == 0 {
-                c.label(m.margin, y, face, self.shade(*col), 255, t);
+                fonts::mono_label(&mut c, m.margin, y, scale, self.shade(*col), t);
                 continue;
             }
             // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
@@ -308,7 +310,7 @@ impl Term {
                 m.margin,
                 y,
             );
-            c.label(m.margin + indent, y, face, self.shade(*col), 255, t);
+            fonts::mono_label(&mut c, m.margin + indent, y, scale, self.shade(*col), t);
         }
         // the cursor, in the prompt's rows
         let at = self.prompt().chars().count() + self.input.cursor();
@@ -432,7 +434,10 @@ fn main(_c: &Ctx) -> u64 {
                         term.device = String::from_utf8_lossy(&b[..n]).into_owned();
                         redraw = true;
                     } else {
-                        redraw |= term.look.apply(e.a, e.b);
+                        if term.look.apply(e.a, e.b) {
+                            term.sync(); // (the text size changes the rows' height and how many fit)
+                            redraw = true;
+                        }
                     }
                 }
                 ev::CLOSE_REQUEST => {
