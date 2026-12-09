@@ -10,8 +10,8 @@ shell-core = { path = "../shell-core" }
 eclipse-server = { path = "../eclipse-server" }
 eclipse-proto = { path = "../../../eclipse-ui/crates/eclipse-proto" }
 eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
-metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
-metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
+metallium-input = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
 
 [dev-dependencies]
 eclipse-server = { path = "../eclipse-server", features = ["sim"] }

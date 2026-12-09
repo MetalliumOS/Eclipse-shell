@@ -7,8 +7,8 @@ description = "The shell's state: the start screen and app list as pages, tiles,
 
 [dependencies]
 eclipse-ui = { path = "../../../eclipse-ui/crates/eclipse-ui" }
-metallium-input = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
-metallium-gfx = { git = "https://github.com/anthonydarkoonx/metallium-os", rev = "7fc6105" }
+metallium-input = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/metallium-os", rev = "7fc6105" }
 
 [lints]
 workspace = true
