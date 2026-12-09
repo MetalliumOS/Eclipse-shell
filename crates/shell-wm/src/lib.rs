@@ -20,6 +20,7 @@ pub mod nav;
 pub mod osk;
 use metallium_input::Phase;
 use shell_core::center::{self, Center, Outcome};
+use eclipse_ui::theme::ACCENTS;
 use shell_core::{Action, Shell, APPS};
 
 /// evdev key numbers, the numbering of the input driver.
@@ -36,6 +37,26 @@ const SWIPE: i32 = 64;
 const CARD_SWIPE: i32 = 80;
 const SLOP: i32 = 12;
 
+/// A press in the recents view.
+#[derive(Clone, Copy, Debug)]
+struct RDrag {
+    /// The card it began on, if any.
+    card: Option<usize>,
+    x0: i32,
+    y0: i32,
+    scroll0: i32,
+    mode: RMode,
+    /// How far the card has been lifted (pixels, 0 or more).
+    up: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RMode {
+    Tap,
+    Scroll,
+    Lift,
+}
+
 pub struct PagePolicy {
     shell: Shell,
     /// The pages, bottom to top.
@@ -51,8 +72,13 @@ pub struct PagePolicy {
     pressed: Option<Button>,
     /// The recents view is shown (only while home is).
     recents: bool,
-    /// A press on a recents card: its index, where it began (y) and how far up it has been dragged (pixels, 0 or more). It is a tap until it moves.
-    card_drag: Option<(usize, i32, i32)>,
+    /// A press in the recents view (a tap until it moves; then a sideways scroll or a card lifted up).
+    rdrag: Option<RDrag>,
+    /// How far the recents row is scrolled to the left (pixels; 0 puts the newest page in the middle).
+    rscroll: i32,
+    /// The user's colours and text size, for the recents view.
+    pal: eclipse_ui::theme::Palette,
+    text_size: u32,
     /// The pages' titles, for the recents view (which is drawn without a `Ctl`).
     titles: Vec<(WinId, String)>,
     /// What each page looked like when the recents view was opened, for its card.
@@ -85,7 +111,10 @@ impl PagePolicy {
             nav,
             pressed: None,
             recents: false,
-            card_drag: None,
+            rdrag: None,
+            rscroll: 0,
+            pal: eclipse_ui::theme::Palette::DARK,
+            text_size: 0,
             titles: Vec::new(),
             thumbs: Vec::new(),
             kbd: false,
@@ -105,6 +134,18 @@ impl PagePolicy {
         let u = self.nav.usable();
         let top = self.center.bar.h;
         Rect::new(0, top, u.w, u.h - top)
+    }
+
+    /// The recents view's layout, at the user's text size.
+    pub fn strip(&self) -> nav::Strip {
+        let m = self.shell.metrics();
+        let f = eclipse_ui::fonts::Fonts::sized(m, self.text_size);
+        nav::Strip::new(self.recents_area(), (f.body.line_height() + 20).max(44))
+    }
+
+    /// The recents view's cards for `n` pages as they are now (scrolled).
+    pub fn recent_cards(&self, n: usize) -> Vec<nav::Card> {
+        self.strip().cards(n, self.rscroll)
     }
 
     pub fn at_home(&self) -> bool {
@@ -218,7 +259,9 @@ impl PagePolicy {
     fn open_recents(&mut self, c: &mut Ctl<'_>) {
         // (before the pages are put away: the pictures are their last frames)
         let pages = self.recent_pages();
-        let cards = nav::cards(self.recents_area(), pages.len());
+        self.rscroll = 0;
+        self.rdrag = None;
+        let cards = self.recent_cards(pages.len());
         self.thumbs.clear();
         for (id, k) in pages.iter().zip(&cards) {
             let (w, h) = (k.card.w as usize, k.card.h as usize);
@@ -351,6 +394,8 @@ impl PagePolicy {
         let pal = eclipse_ui::theme::Palette::new(c.setting(k::THEME), c.setting(k::HIGH_CONTRAST) != 0);
         let text = c.setting(k::TEXT_SIZE);
         self.shell.set_look(pal, text);
+        self.pal = pal;
+        self.text_size = text;
         let before = self.center.bar.h;
         self.center.set_look(pal, self.accent, text);
         if self.center.bar.h != before {
@@ -515,24 +560,39 @@ impl Policy for PagePolicy {
             }
         }
         if self.recents {
-            let titles = self.recent_pages();
-            let cards = nav::cards(self.recents_area(), titles.len());
+            let pages = self.recent_pages();
+            let strip = self.strip();
+            let cards = strip.cards(pages.len(), self.rscroll);
             if down {
-                self.card_drag = cards.iter().position(|k| k.card.contains(x, y) && !k.close.contains(x, y)).map(|i| (i, y, 0));
+                self.rdrag = None;
+                if pages.len() > 1 && strip.close_all.contains(x, y) {
+                    for &id in &pages {
+                        c.close(id); // each page decides
+                    }
+                    return true;
+                }
                 if let Some(i) = cards.iter().position(|k| k.close.contains(x, y)) {
-                    c.close(titles[i]);
+                    c.close(pages[i]);
+                    return true;
                 }
-            } else if let Some((i, _, up)) = self.card_drag.take() {
-                if up >= CARD_SWIPE {
-                    if let Some(&id) = titles.get(i) {
-                        c.close(id); // flicked away
+                let card = cards.iter().position(|k| k.card.contains(x, y) || k.label.contains(x, y));
+                self.rscroll = self.rscroll.clamp(0, strip.max_scroll(pages.len())); // (pages may have closed since)
+                self.rdrag = Some(RDrag { card, x0: x, y0: y, scroll0: self.rscroll, mode: RMode::Tap, up: 0 });
+            } else if let Some(d) = self.rdrag.take() {
+                match d.mode {
+                    RMode::Lift if d.up >= CARD_SWIPE => {
+                        if let Some(&id) = d.card.and_then(|i| pages.get(i)) {
+                            c.close(id); // flicked away
+                        }
                     }
-                } else if up < SLOP {
-                    if let Some(&id) = titles.get(i) {
-                        self.show(c, id); // a tap
-                    }
+                    RMode::Lift => {} // a short lift springs back
+                    RMode::Scroll => self.rscroll = strip.snap(self.rscroll, pages.len()),
+                    RMode::Tap => match d.card.and_then(|i| pages.get(i)) {
+                        Some(&id) => self.show(c, id),
+                        None => self.go_home(c), // a tap beside the cards
+                    },
                 }
-                self.redraw(c); // (a short drag springs back)
+                self.redraw(c);
             }
             return true;
         }
@@ -560,8 +620,19 @@ impl Policy for PagePolicy {
             return true;
         }
         if self.recents {
-            if let Some((_, y0, up)) = self.card_drag.as_mut() {
-                *up = (*y0 - y).max(0);
+            let n = self.recent_pages().len();
+            let strip = self.strip();
+            if let Some(d) = self.rdrag.as_mut() {
+                let (dx, dy) = (x - d.x0, y - d.y0);
+                if d.mode == RMode::Tap && (dx.abs() > SLOP || dy.abs() > SLOP) {
+                    // the first real move decides: up on a card lifts it, anything else scrolls the row
+                    d.mode = if dy < 0 && dy.abs() > dx.abs() && d.card.is_some() { RMode::Lift } else { RMode::Scroll };
+                }
+                match d.mode {
+                    RMode::Lift => d.up = (d.y0 - y).max(0),
+                    RMode::Scroll => self.rscroll = (d.scroll0 - dx).clamp(0, strip.max_scroll(n)),
+                    RMode::Tap => return true,
+                }
                 self.redraw(c);
             }
             return true;
@@ -604,11 +675,21 @@ impl Policy for PagePolicy {
         let mut canvas = Canvas::new(fb, m.w, m.h + self.nav.bar.h, stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
         if self.recents {
-            let titles: Vec<String> = self.recent_pages().iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
-            let refs: Vec<&str> = titles.iter().map(|t| t.as_str()).collect();
-            let lift = self.card_drag.map(|(i, _, up)| (i, up));
-            let thumbs: Vec<Option<&nav::Thumb>> = self.recent_pages().iter().map(|p| self.thumbs.iter().find(|(w, _)| w == p).map(|(_, t)| t)).collect();
-            nav::draw_recents(&mut canvas, self.recents_area(), &refs, &thumbs, lift, &eclipse_ui::fonts::Fonts::for_metrics(m));
+            let pages = self.recent_pages();
+            let titles: Vec<String> = pages.iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
+            let entries: Vec<nav::Entry<'_>> = pages
+                .iter()
+                .zip(&titles)
+                .map(|(p, t)| nav::Entry {
+                    title: t.as_str(),
+                    // the colour of the program's tile, or the user's accent for a page without one
+                    colour: ACCENTS[APPS.iter().find(|a| a.name == t.as_str()).map_or(self.accent, |a| a.accent) % ACCENTS.len()],
+                    thumb: self.thumbs.iter().find(|(w, _)| w == p).map(|(_, th)| th),
+                })
+                .collect();
+            let lift = self.rdrag.filter(|d| d.mode == RMode::Lift).and_then(|d| d.card.map(|i| (i, d.up)));
+            let f = eclipse_ui::fonts::Fonts::sized(m, self.text_size);
+            nav::draw_recents(&mut canvas, &self.strip(), &entries, self.rscroll, lift, &f, &self.pal);
         } else {
             self.shell.draw(&mut canvas);
         }

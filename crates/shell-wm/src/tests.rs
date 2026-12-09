@@ -211,7 +211,7 @@ fn recents_lists_the_pages_and_a_card_opens_one() {
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
     s.render();
-    let cards = nav::cards(PagePolicy::new(W, H).recents_area(), 2);
+    let cards = PagePolicy::new(W, H).recent_cards(2);
     // newest first: the first card is Terminal, the second Welcome
     let first = cards[0].card.center();
     let second = cards[1].card.center();
@@ -232,7 +232,7 @@ fn a_card_cross_closes_its_page() {
     a.window(&mut s, 300, 200, RED, "Welcome");
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
-    let cross = nav::cards(PagePolicy::new(W, H).recents_area(), 1)[0].close.center();
+    let cross = PagePolicy::new(W, H).recent_cards(1)[0].close.center();
     tap(&mut s, cross.0, cross.1);
     let seen = a.pump(&mut s, RED);
     assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "{seen:?}");
@@ -437,7 +437,7 @@ fn a_card_dragged_up_is_dismissed_and_a_short_drag_is_not() {
     s.render();
     tap(&mut s, RECENTS_X, BAR_Y);
     s.render();
-    let first = nav::cards(PagePolicy::new(W, H).recents_area(), 1)[0].card.center();
+    let first = PagePolicy::new(W, H).recent_cards(1)[0].card.center();
     let _ = a.pump(&mut s, RED);
     // a short drag springs back: nothing is closed and the page was not opened
     press(&mut s, first.0, first.1);
@@ -680,4 +680,72 @@ fn a_larger_text_size_makes_the_status_bar_taller_and_pages_move_down() {
     s.render();
     assert_ne!(s.pixel(W / 2, top(&s) - 2), RED, "the bar covers what is above it");
     assert_eq!(s.pixel(W / 2, top(&s) + 4), RED);
+}
+
+#[test]
+fn recents_scrolls_sideways_closes_all_and_a_tap_beside_the_cards_goes_home() {
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    let mut d = Painter::connect(&mut s, 9);
+    a.window(&mut s, 300, 200, RED, "Welcome");
+    b.window(&mut s, 300, 200, GREEN, "Terminal");
+    d.window(&mut s, 300, 200, RED, "Files");
+    s.render();
+    tap(&mut s, RECENTS_X, BAR_Y);
+    let p = PagePolicy::new(W, H);
+    let strip = p.strip();
+    let cards = p.recent_cards(3);
+    let mid = W / 2;
+    assert!(cards[0].card.x < mid && cards[0].card.right() > mid, "the newest page is in the middle");
+    for k in &cards {
+        assert!(k.label.bottom() <= k.card.y && k.close.bottom() <= k.card.y, "the name and the cross are above the picture");
+        assert!(k.label.y >= strip.area.y && k.card.bottom() <= strip.close_all.y, "the card fits between the bar and CLOSE ALL");
+    }
+    // a swipe to the left brings the next card to the middle (it snaps)
+    let c0 = cards[0].card.center();
+    press(&mut s, c0.0, c0.1);
+    for dx in [20, 60, 120, strip.w / 2 + 40] {
+        s.input(Input::Motion { x: c0.0 - dx, y: c0.1 + 4 });
+    }
+    release(&mut s);
+    s.advance(40);
+    assert_eq!(strip.snap(strip.w / 2 + 40, 3), strip.w + strip.gap);
+    let moved = strip.cards(3, strip.w + strip.gap);
+    assert!(moved[1].card.x < mid && moved[1].card.right() > mid);
+    // ... and a tap there opens that page (Welcome's neighbour: the second newest)
+    let c1 = moved[1].card.center();
+    tap(&mut s, c1.0, c1.1);
+    s.render();
+    assert_eq!(s.pixel(W / 2 + 60, H / 2 + 60), GREEN, "the card in the middle opened Terminal");
+    // a tap beside the cards goes home
+    tap(&mut s, RECENTS_X, BAR_Y);
+    tap(&mut s, 8, strip.top + 8);
+    assert!(shows_tile(&mut s, 0), "home");
+    // CLOSE ALL asks every page to close
+    tap(&mut s, RECENTS_X, BAR_Y);
+    let ca = strip.close_all.center();
+    tap(&mut s, ca.0, ca.1);
+    for w in [&mut a, &mut b, &mut d] {
+        let seen = w.pump(&mut s, RED);
+        assert!(seen.iter().any(|e| e.kind == ev::CLOSE_REQUEST), "{seen:?}");
+    }
+}
+
+#[test]
+fn recents_cards_fit_every_screen_at_every_text_size() {
+    for (w, h) in [(540, 1170), (360, 640), (1024, 768), (1920, 1080)] {
+        for label_h in [44, 60, 80] {
+            let area = Rect::new(0, 30, w, h - 30 - 54);
+            let st = nav::Strip::new(area, label_h);
+            let k = &st.cards(1, 0)[0];
+            assert!(k.label.y >= area.y && st.close_all.bottom() <= area.bottom(), "{w}x{h} {label_h}: inside the area");
+            assert!(k.card.bottom() <= st.close_all.y, "{w}x{h} {label_h}: above CLOSE ALL");
+            assert!(k.card.x >= 0 && k.card.right() <= w, "{w}x{h}: the middle card is on the screen");
+            let ratio = (k.card.w * 100 / k.card.h, area.w * 100 / area.h);
+            assert!((ratio.0 - ratio.1).abs() <= 3, "{w}x{h}: the card has the page's shape {ratio:?}");
+            assert_eq!(st.snap(-50, 4), 0);
+            assert_eq!(st.snap(99_999, 4), st.max_scroll(4));
+        }
+    }
 }

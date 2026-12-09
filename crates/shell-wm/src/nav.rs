@@ -1,6 +1,6 @@
 //! The navigation bar (Back triangle, Home dot, Recents square) and the recents view.
 use alloc::vec::Vec;
-use eclipse_ui::theme::{self, ACCENTS};
+use eclipse_ui::theme;
 use eclipse_server::Rect;
 use metallium_gfx::{Canvas, Rect as G};
 
@@ -92,27 +92,69 @@ impl Nav {
     }
 }
 
-/// One card of the recents view.
+/// One card of the recents view: the page's picture, the line above it with the program's name, and the cross at the end of that line.
 pub struct Card {
     pub card: Rect,
+    pub label: Rect,
     pub close: Rect,
 }
 
-/// Lay out `n` cards in the area `area`: a grid, two columns on a tall screen and three on a wide one, each card the shape of the page it shows (the area's), so the preview is the whole page.
-pub fn cards(area: Rect, n: usize) -> Vec<Card> {
-    let cols = if area.w > area.h { 3 } else { 2 } as i32;
-    let margin = (area.w / 24).max(12);
-    let top = (area.w / 24).max(12);
-    let w = (area.w - margin * (cols + 1)) / cols;
-    let h = (w * area.h / area.w.max(1)).max(1);
-    (0..n as i32)
-        .map(|i| {
-            let (col, row) = (i % cols, i / cols);
-            let card = Rect::new(area.x + margin + col * (w + margin), area.y + top + row * (h + margin), w, h);
-            let s = (w / 6).max(28);
-            Card { card, close: Rect::new(card.right() - s, card.y, s, s) }
-        })
-        .collect()
+/// How the recents view is laid out: a row of cards, one in the middle and the next ones beside it, scrolled sideways.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strip {
+    pub area: Rect,
+    /// A card's size, the gap between cards, and the height of the name line above each.
+    pub w: i32,
+    pub h: i32,
+    pub gap: i32,
+    pub label_h: i32,
+    /// The top of the name lines.
+    pub top: i32,
+    /// "CLOSE ALL" at the bottom.
+    pub close_all: Rect,
+}
+
+impl Strip {
+    /// The layout for `area` with name lines `label_h` tall. Each card is the shape of the page it shows (the area's): about two thirds of the width on a
+    /// tall screen, a third on a wide one, never taller than there is room for.
+    pub fn new(area: Rect, label_h: i32) -> Strip {
+        let gap = (area.w / 28).max(12);
+        let close_h = label_h.max(44);
+        let room = area.h - label_h - close_h - 2 * gap;
+        let mut w = if area.h > area.w { area.w * 64 / 100 } else { area.w * 36 / 100 };
+        let mut h = w * area.h / area.w.max(1);
+        if h > room {
+            h = room.max(1);
+            w = h * area.w / area.h.max(1);
+        }
+        let block = label_h + h;
+        let top = area.y + (area.h - close_h - block) / 2;
+        let close_all = Rect::new(area.x + area.w / 4, area.bottom() - close_h - gap / 2, area.w / 2, close_h);
+        Strip { area, w: w.max(1), h, gap, label_h, top, close_all }
+    }
+
+    /// How far the row can scroll: until the last card is in the middle.
+    pub fn max_scroll(&self, n: usize) -> i32 {
+        (n as i32 - 1).max(0) * (self.w + self.gap)
+    }
+
+    /// The scroll that puts the card nearest the middle exactly there.
+    pub fn snap(&self, scroll: i32, n: usize) -> i32 {
+        let step = self.w + self.gap;
+        ((scroll + step / 2).div_euclid(step) * step).clamp(0, self.max_scroll(n))
+    }
+
+    /// The `n` cards, newest first, scrolled `scroll` pixels to the left.
+    pub fn cards(&self, n: usize, scroll: i32) -> Vec<Card> {
+        let x0 = self.area.x + (self.area.w - self.w) / 2 - scroll.clamp(0, self.max_scroll(n));
+        (0..n as i32)
+            .map(|i| {
+                let x = x0 + i * (self.w + self.gap);
+                let label = Rect::new(x, self.top, self.w, self.label_h);
+                Card { card: Rect::new(x, self.top + self.label_h, self.w, self.h), close: Rect::new(label.right() - self.label_h, label.y, self.label_h, self.label_h), label }
+            })
+            .collect()
+    }
 }
 
 /// A page's picture for its card: `w` x `h` pixels (the card's size when it was taken).
@@ -122,40 +164,68 @@ pub struct Thumb {
     pub px: Vec<u32>,
 }
 
-/// Draw the recents view: the running pages, newest first, as cards (a small picture of the page, its title along the bottom).
-/// `lift` is a card being dragged up: its index and how far (pixels); it follows the finger.
-pub fn draw_recents(c: &mut Canvas, area: Rect, titles: &[&str], thumbs: &[Option<&Thumb>], lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts) {
-    c.fill(g(area), theme::BACKGROUND);
-    if titles.is_empty() {
-        c.label(area.w / 24 + 12, (area.w / 24).max(12), f.body, theme::SUBTLE, 255, "No pages are running.");
+/// What one card shows: the program's name and colour, and its picture if there is one.
+pub struct Entry<'a> {
+    pub title: &'a str,
+    pub colour: u32,
+    pub thumb: Option<&'a Thumb>,
+}
+
+/// Draw the recents view laid out by `strip`, scrolled `scroll`: the running pages, newest first. `lift` is a card being dragged up (its index and how far,
+/// pixels): it follows the finger and fades.
+pub fn draw_recents(c: &mut Canvas, strip: &Strip, entries: &[Entry<'_>], scroll: i32, lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts, pal: &theme::Palette) {
+    let area = strip.area;
+    c.fill(g(area), pal.background);
+    if entries.is_empty() {
+        let t = "No programs are running";
+        c.label(area.x + (area.w - f.body.width(t)) / 2, area.y + (area.h - f.body.line_height()) / 2, f.body, pal.subtle, 255, t);
         return;
     }
-    for (i, (card, t)) in cards(area, titles.len()).iter().zip(titles).enumerate() {
+    for (i, (card, e)) in strip.cards(entries.len(), scroll).iter().zip(entries).enumerate() {
+        if card.card.right() < area.x || card.card.x > area.right() {
+            continue;
+        }
         let up = match lift {
             Some((k, up)) if k == i => up,
             _ => 0,
         };
-        let (k, x) = (card.card, card.close);
-        let card = &Card { card: Rect::new(k.x, k.y - up, k.w, k.h), close: Rect::new(x.x, x.y - up, x.w, x.h) };
-        let k = card.card;
-        c.fill(g(k), ACCENTS[(i * 3 + 1) % ACCENTS.len()]);
-        let thumb = thumbs.get(i).copied().flatten().filter(|t| t.w == k.w as usize && t.h == k.h as usize);
-        if let Some(t) = thumb {
-            c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y);
-            // the title on a dark band so it reads over any picture
-            let band = f.body.line_height() + 16;
-            c.fill_blend(G::new(k.x, k.bottom() - band, k.w, band), 0x000000, 170);
-        }
-        // an outline in the card's colour, so a dark page still has an edge
-        let ink = ACCENTS[(i * 3 + 1) % ACCENTS.len()];
-        for r in [G::new(k.x, k.y, k.w, 2), G::new(k.x, k.bottom() - 2, k.w, 2), G::new(k.x, k.y, 2, k.h), G::new(k.right() - 2, k.y, 2, k.h)] {
-            c.fill(r, ink);
-        }
-        c.label(k.x + 12, k.bottom() - f.body.line_height() - 8, f.body, theme::FOREGROUND, 255, t);
-        let x = card.close;
-        let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, x.w / 5);
+        let fade = (255 - up * 255 / (2 * strip.h.max(1))).clamp(60, 255) as u32;
+        let (l, k, x) = (card.label, card.card, card.close);
+        let (l, k, x) = (Rect::new(l.x, l.y - up, l.w, l.h), Rect::new(k.x, k.y - up, k.w, k.h), Rect::new(x.x, x.y - up, x.w, x.h));
+        // the name line: the program's colour as a small square with its initial, its name, and the cross
+        let sq = (l.h * 3 / 5).max(16);
+        let sr = G::new(l.x, l.y + (l.h - sq) / 2, sq, sq);
+        c.fill_blend(sr, e.colour, fade);
+        let initial: alloc::string::String = e.title.chars().take(1).collect();
+        c.label_centered(sr, f.small, theme::ON_ACCENT, fade, &initial);
+        let tx = sr.right() + 10;
+        let n = f.body.fit(e.title, (x.x - tx - 4).max(0));
+        let shown: alloc::string::String = e.title.chars().take(n).collect();
+        c.label(tx, l.y + (l.h - f.body.line_height()) / 2, f.body, pal.foreground, fade, &shown);
+        let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, (x.w / 6).max(5));
         for (a, b) in [((cx - r, cy - r), (cx + r, cy + r)), ((cx - r, cy + r), (cx + r, cy - r))] {
-            c.line(p(a.0, a.1), p(b.0, b.1), 3 * 16, theme::FOREGROUND, 255);
+            c.line(p(a.0, a.1), p(b.0, b.1), 2 * 16 + 8, pal.foreground, fade);
         }
+        // the picture, or the program's colour where there is none
+        match e.thumb.filter(|t| t.w == k.w as usize && t.h == k.h as usize) {
+            Some(t) if fade == 255 => c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y),
+            Some(t) => {
+                c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y);
+                c.fill_blend(g(k), pal.background, 255 - fade);
+            }
+            None => {
+                c.fill_blend(g(k), pal.panel, fade);
+                c.label_centered(g(k), f.title, pal.subtle, fade, e.title);
+            }
+        }
+        // a hairline, so a page the colour of the background still has an edge
+        for r in [G::new(k.x, k.y, k.w, 1), G::new(k.x, k.bottom() - 1, k.w, 1), G::new(k.x, k.y, 1, k.h), G::new(k.right() - 1, k.y, 1, k.h)] {
+            c.fill(r, pal.line);
+        }
+    }
+    if entries.len() > 1 {
+        let t = "CLOSE ALL";
+        let r = strip.close_all;
+        c.label(r.x + (r.w - f.small.width(t)) / 2, r.y + (r.h - f.small.line_height()) / 2, f.small, pal.foreground, 255, t);
     }
 }
