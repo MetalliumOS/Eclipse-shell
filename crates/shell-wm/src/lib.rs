@@ -438,6 +438,7 @@ impl Policy for PagePolicy {
                 Some(Action::Logout) => self.exec.push(AgentRequest::Logout),
                 Some(Action::SwitchUser) => self.exec.push(AgentRequest::SwitchUser),
                 Some(Action::Shutdown) => self.exec.push(AgentRequest::Exit),
+                Some(Action::Bootloader) => self.exec.push(AgentRequest::Bootloader),
                 None => {}
             }
             self.redraw(c);

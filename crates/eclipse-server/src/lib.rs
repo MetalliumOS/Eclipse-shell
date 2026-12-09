@@ -60,7 +60,7 @@ pub trait Host {
     fn now_ms(&self) -> u64;
     /// The attention keys (Ctrl+Alt+Delete, Ctrl+Shift+Escape) were pressed. No program sees them.
     fn attention(&mut self) {}
-    /// Switch the machine off (0) or restart it (1), if the compositor holds the right. Does not return when it works.
+    /// Switch the machine off (0), restart it (1) or restart it into the boot loader (2), if the compositor holds the right. Does not return when it works.
     fn power(&mut self, _what: u32) -> i64 {
         -1
     }
@@ -410,6 +410,12 @@ impl Server {
                 policy::AgentRequest::Exit => {
                     if host.power(0) < 0 {
                         refused.push("Shutting down is not allowed here");
+                    }
+                    continue;
+                }
+                policy::AgentRequest::Bootloader => {
+                    if host.power(2) < 0 {
+                        refused.push("Restarting into the boot loader is not allowed here");
                     }
                     continue;
                 }

@@ -181,7 +181,7 @@ fn the_session_buttons_sit_at_the_bottom_of_the_list_and_log_out_and_shut_down_n
         s.flip(0);
         let t = settle(&mut s, 0);
         let ox = s.pan.pixel();
-        let b = (0..3).map(|i| s.button_rect(i, ox)).collect::<Vec<_>>();
+        let b = (0..SESSION_BUTTONS.len()).map(|i| s.button_rect(i, ox)).collect::<Vec<_>>();
         let at = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
         let (x, y) = at(b[1]);
         assert_eq!(tap(&mut s, x, y, t + 100), Some(Action::SwitchUser), "{w}x{h}: one tap switches user");
@@ -194,6 +194,9 @@ fn the_session_buttons_sit_at_the_bottom_of_the_list_and_log_out_and_shut_down_n
         let (x, y) = at(b[2]);
         assert_eq!(tap(&mut s, x, y, t + 10_000), None, "{w}x{h}: shut down arms");
         assert_eq!(tap(&mut s, x, y, t + 10_500), Some(Action::Shutdown), "{w}x{h}: and does it");
+        let (bx, by) = at(b[3]);
+        assert_eq!(tap(&mut s, bx, by, t + 15_000), None, "{w}x{h}: boot loader arms");
+        assert_eq!(tap(&mut s, bx, by, t + 15_500), Some(Action::Bootloader), "{w}x{h}: and does it");
         // a tap on the other button in between disarms
         let (lx, ly) = at(b[0]);
         assert_eq!(tap(&mut s, x, y, t + 20_000), None);

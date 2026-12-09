@@ -37,6 +37,8 @@ pub enum AgentRequest {
     Reload,
     /// Switch the machine off.
     Exit,
+    /// Restart into the boot loader (fastboot).
+    Bootloader,
     /// End this session (the screen task goes back to the login).
     Logout,
     /// Go to another login, leaving this session running.

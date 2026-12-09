@@ -54,10 +54,12 @@ pub enum Action {
     SwitchUser,
     /// Switch the machine off (asked twice).
     Shutdown,
+    /// Restart into the boot loader (fastboot) where the machine has one (asked twice).
+    Bootloader,
 }
 
 /// The session buttons along the bottom of the app list, left to right.
-pub const SESSION_BUTTONS: [(&str, Action); 3] = [("Log out", Action::Logout), ("Switch user", Action::SwitchUser), ("Shut down", Action::Shutdown)];
+pub const SESSION_BUTTONS: [(&str, Action); 4] = [("Log out", Action::Logout), ("Switch user", Action::SwitchUser), ("Shut down", Action::Shutdown), ("Boot loader", Action::Bootloader)];
 
 /// How long the first tap on Log out or Shut down stays armed (ms).
 const ARM_MS: u32 = 3000;
@@ -208,7 +210,7 @@ impl Shell {
             }
             Gesture::Tap { x, y } => {
                 let action = self.tap(x.round(), y.round())?;
-                if !matches!(action, Action::Logout | Action::Shutdown) {
+                if !matches!(action, Action::Logout | Action::Shutdown | Action::Bootloader) {
                     self.armed = None;
                     return Some(action);
                 }
