@@ -55,6 +55,6 @@ pub fn event_for(k: Key) -> Option<(u16, u32, u32)> {
 }
 
 /// A pressed key and an active Shift take the user's accent colour, as a tile would.
-pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts, accent: u32) {
-    eclipse_ui::osk::draw(c, g(area), st, down, f, accent, "enter");
+pub fn draw(c: &mut Canvas, area: Rect, st: State, down: Option<Key>, f: &eclipse_ui::fonts::Fonts, pal: &eclipse_ui::theme::Palette, accent: u32) {
+    eclipse_ui::osk::draw(c, g(area), st, down, f, pal, accent, "enter");
 }

@@ -707,7 +707,7 @@ impl Policy for PagePolicy {
         let mut canvas = Canvas::new(fb, self.nav.bar.w, self.nav.bar.bottom(), stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
         if show_kbd {
-            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()), eclipse_ui::theme::ACCENTS[self.accent % eclipse_ui::theme::ACCENTS.len()]);
+            osk::draw(&mut canvas, kbd, self.kbd_state, self.kbd_down, &eclipse_ui::fonts::Fonts::for_metrics(self.shell.metrics()), &self.pal, eclipse_ui::theme::ACCENTS[self.accent % eclipse_ui::theme::ACCENTS.len()]);
         }
         self.nav.draw(&mut canvas, self.pressed, self.kbd);
         self.center.draw_bar(&mut canvas);

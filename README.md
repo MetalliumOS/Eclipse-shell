@@ -11,7 +11,7 @@ Captured from QEMU `virt` at 1024×768, on the system as it boots today.
 <tr><td align="center"><img src="docs/images/home.png" width="300"><br><sub>Start screen</sub></td><td align="center"><img src="docs/images/dropdown.png" width="300"><br><sub>Status bar dropdown</sub></td><td align="center"><img src="docs/images/programs.png" width="300"><br><sub>Program list</sub></td></tr>
 <tr><td align="center"><img src="docs/images/settings.png" width="300"><br><sub>Settings</sub></td><td align="center"><img src="docs/images/personalise-pink.png" width="300"><br><sub>Personalise: accent colour</sub></td><td align="center"><img src="docs/images/personalise-light.png" width="300"><br><sub>Light theme</sub></td></tr>
 <tr><td align="center"><img src="docs/images/files.png" width="300"><br><sub>Files</sub></td><td align="center"><img src="docs/images/terminal.png" width="300"><br><sub>Terminal</sub></td><td align="center"><img src="docs/images/recents.png" width="300"><br><sub>Recents</sub></td></tr>
-<tr><td align="center"><img src="docs/images/dropdown-light.png" width="300"><br><sub>Dropdown, light theme</sub></td><td align="center"><img src="docs/images/welcome.png" width="300"><br><sub>Welcome</sub></td></tr>
+<tr><td align="center"><img src="docs/images/dropdown-light.png" width="300"><br><sub>Dropdown, light theme</sub></td><td align="center"><img src="docs/images/welcome.png" width="300"><br><sub>Welcome</sub></td><td align="center"><img src="docs/images/keyboard-light.png" width="300"><br><sub>On-screen keyboard, light theme</sub></td></tr>
 </table>
 
 | Crate | What it is |
