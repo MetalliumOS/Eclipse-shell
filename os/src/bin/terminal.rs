@@ -351,10 +351,6 @@ fn main(_c: &Ctx) -> u64 {
         look: Look::default(),
         device: String::from("metallium"),
     };
-    term.say(
-        theme::SUBTLE,
-        "eclipse terminal. type help for the commands; Esc closes this page. Drag to scroll back.",
-    );
     term.sync();
     let mut redraw = true;
     loop {
