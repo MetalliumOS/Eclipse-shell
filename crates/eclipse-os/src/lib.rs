@@ -23,6 +23,22 @@ const SHM_INFO: u64 = 38;
 const POWER: u64 = 42;
 /// `INPUT_SWITCH` of the input driver (metallium-os `proto.rs`; defined here because the host build uses an older copy of that crate).
 const INPUT_SWITCH: u64 = 75;
+/// The protocol-version calls of the display and input drivers (metallium-os `proto.rs`, `GPU_HELLO` and `INPUT_HELLO`; defined here for the same reason as the line above)
+/// and the versions of the protocols this build speaks. A driver answers `0` and its own version, or `HELLO_REFUSED` and its own for another.
+const GPU_HELLO: u64 = 38;
+const INPUT_HELLO: u64 = 76;
+const GPU_PROTOCOL: u64 = 1;
+const INPUT_PROTOCOL: u64 = 1;
+const HELLO_REFUSED: u64 = 2;
+
+/// Ask a driver whether it speaks our version of its protocol. `Err(its version)` only when it says it does not; a driver that does not answer (not there yet, or older than the call)
+/// is taken as it was before the call existed: trusted.
+fn driver_speaks(ep: u64, op: u64, ours: u64) -> Result<(), u64> {
+    match call(ep, [op, ours, 0]) {
+        (0, r) if r[0] == HELLO_REFUSED => Err(r[1]),
+        _ => Ok(()),
+    }
+}
 const E_AGAIN: i64 = -10;
 /// What a program gets on its session page and pools: map and write, not the right to pass them on.
 const R_MAP_WRITE: u64 = 8 | 16;
@@ -224,6 +240,12 @@ pub fn os_limits() -> Limits {
 
 impl Os {
     pub fn new(cfg: Config, make_policy: impl FnOnce(i32, i32) -> Box<dyn Policy>) -> Os {
+        for (name, ep, op, ours) in [("display", cfg.gpu, GPU_HELLO, GPU_PROTOCOL), ("input", cfg.input, INPUT_HELLO, INPUT_PROTOCOL)] {
+            if let Err(theirs) = driver_speaks(ep, op, ours) {
+                metallium_driver_rt::println!("[eclipse] refusing the {name} driver: it speaks protocol version {theirs}, this build speaks {ours}");
+                metallium_driver_rt::exit(1);
+            }
+        }
         let (st, info) = call(cfg.gpu, [GPU_INFO, 0, 0]);
         let (w, h) = if st == 0 && info[0] != 0 { ((info[0] & 0xFFFF_FFFF) as i32, (info[0] >> 32) as i32) } else { (1024, 768) };
         if mem_map(cfg.framebuffer, cfg.fb_handle, true) != 0 {
