@@ -30,6 +30,42 @@ const INPUT_HELLO: u64 = 76;
 const GPU_PROTOCOL: u64 = 1;
 const INPUT_PROTOCOL: u64 = 1;
 const HELLO_REFUSED: u64 = 2;
+/// Asynchronous presents (metallium-os `proto.rs`, `GPU_FENCE` and `PRESENT_ASYNC`; docs/DRIVER-PLAN.md, stage 7b): the display driver answers a present at once and raises a fence when the
+/// host has the frame, so the compositor serves requests and input meanwhile and waits only before it draws again. The fence calls are the kernel's (`docs/ABI.md`).
+const GPU_FENCE: u64 = 39;
+const PRESENT_ASYNC: u64 = 1 << 16;
+const FENCE_CREATE: u64 = 50;
+const FENCE_WAIT: u64 = 52;
+/// The screen task's factory capability (the console's slot 9), which fences are made from; a task without one simply presents as before.
+const FACTORY_SLOT: u64 = 9;
+const GPU_ROLE: u64 = 12;
+const R_SEND: u64 = 1;
+/// How long to wait for the driver to finish a frame before giving up on fences (ticks of 10 ms): a healthy copy takes a few milliseconds.
+const PRESENT_PATIENCE_TICKS: u64 = 20;
+
+/// A fence the display driver raises when it has finished with a frame: made here, a copy that can only be raised given to the driver, and its slot told to the driver.
+/// `None` (and the reason on the console) where any step is not possible: the compositor then presents as it always did.
+fn open_present_fence(gpu: u64) -> Option<u64> {
+    let f = svc(FENCE_CREATE, FACTORY_SLOT, 0, 0, 0, 0)[0] as i64;
+    if f < 0 {
+        metallium_driver_rt::println!("[eclipse] presents are synchronous: no fence ({f})");
+        return None;
+    }
+    let f = f as u64;
+    let driver = (0..64u64).find(|&t| {
+        let r = svc(SYSINFO, 3, t, 0, 0, 0);
+        r[0] as i64 == 0 && r[3] != 0 && r[5] == GPU_ROLE
+    });
+    let slot = driver.map_or(-1, |d| svc(CAP_GRANT, f, d, R_SEND, 0, 0)[0] as i64);
+    let taken = slot >= 0 && matches!(call(gpu, [GPU_FENCE, slot as u64, 0]), (0, r) if r[0] == 0);
+    if !taken {
+        metallium_driver_rt::println!("[eclipse] presents are synchronous: the display driver did not take a fence (slot {slot})");
+        svc(CAP_REVOKE, f, 1, 0, 0, 0);
+        return None;
+    }
+    metallium_driver_rt::println!("[eclipse] presents are asynchronous: the display driver raises a fence per frame");
+    Some(f)
+}
 
 /// Ask a driver whether it speaks our version of its protocol. `Err(its version)` only when it says it does not; a driver that does not answer (not there yet, or older than the call)
 /// is taken as it was before the call existed: trusted.
@@ -228,6 +264,9 @@ pub struct Os {
     last_tick: u64,
     /// Input the driver returned while the window manager was waiting for it (`pause`); delivered by the next `step`.
     waiting: [u64; 3],
+    /// The fence of presents (0: none: presents are answered when done) and the number of the last frame the driver took and may still be copying (0: none).
+    fence: u64,
+    pending: u64,
     /// The look last given to the session service.
     look_sent: u32,
 }
@@ -263,7 +302,8 @@ impl Os {
             server.set_manager(m);
         }
         metallium_driver_rt::println!("[eclipse] up: {w} x {h}");
-        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0 }
+        let fence = open_present_fence(cfg.gpu).unwrap_or(0);
+        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, fence, pending: 0 }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.
@@ -321,11 +361,39 @@ impl Os {
             self.server.launch_result(&mut self.host, id.split('#').next().unwrap_or(&id), ok, &text);
         }
         if self.server.needs_render() {
+            self.wait_for_frame(); // (the driver may still be reading the frame before this one: nothing is drawn until it has it)
             let rects = self.server.render(&mut self.host, self.fb, self.w);
-            present(self.cfg.gpu, &rects);
+            self.present(&rects);
             busy = true;
         }
         busy
+    }
+
+    /// Wait until the driver has finished with the frame it was last given. A fence that does not come (the driver was restarted, or is stuck) ends the use of fences: from then
+    /// on presents are answered when done, as without them.
+    fn wait_for_frame(&mut self) {
+        if self.pending == 0 {
+            return;
+        }
+        let r = svc(FENCE_WAIT, self.fence, self.pending, PRESENT_PATIENCE_TICKS, 0, 0)[0] as i64;
+        self.pending = 0;
+        if r != 0 {
+            metallium_driver_rt::println!("[eclipse] the display driver did not finish a frame ({r}): presents are synchronous from now on");
+            svc(CAP_REVOKE, self.fence, 1, 0, 0, 0);
+            self.fence = 0;
+        }
+    }
+
+    /// Present changed rectangles, two per `GPU_FLUSH2`: with a fence the driver answers once it has the rectangles and copies them while this task goes on.
+    fn present(&mut self, rects: &[Rect]) {
+        let word = |r: &Rect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
+        let flag = if self.fence != 0 { PRESENT_ASYNC } else { 0 };
+        for pair in rects.chunks(2) {
+            let (st, r) = call(self.cfg.gpu, [GPU_FLUSH2 | flag, word(&pair[0]), pair.get(1).map_or(0, word)]);
+            if st == 0 && r[0] == 0 && r[1] != 0 {
+                self.pending = r[1]; // (a later frame's number is higher: waiting for it covers the earlier ones)
+            }
+        }
     }
 
     /// Wait before the next step: briefly while things happen, longer once nothing has for a while.
@@ -376,15 +444,6 @@ pub fn decode_input(e: u64, w: i32, h: i32) -> Option<Input> {
         _ => None,
     }
 }
-
-/// Present changed rectangles, two per `GPU_FLUSH2`.
-fn present(gpu: u64, rects: &[Rect]) {
-    let word = |r: &Rect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
-    for pair in rects.chunks(2) {
-        call(gpu, [GPU_FLUSH2, word(&pair[0]), pair.get(1).map_or(0, word)]);
-    }
-}
-
 
 // ---- starting programs: the program manager's control protocol (metallium-os docs/PROGRAMS.md): w0 = op | ability << 8, w1 and w2 = the program id (up to 16 bytes) ----
 const OP_INSTALL: u64 = 1;
