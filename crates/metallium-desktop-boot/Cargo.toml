@@ -8,7 +8,7 @@ description = "eclipse-shell's side of the Metallium-OS desktop contract (Metall
 [dependencies]
 shell-wm = { path = "../shell-wm" }
 eclipse-os = { path = "../eclipse-os" }
-metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
 
 [lints]
 workspace = true

@@ -45,7 +45,7 @@ dependencies = [
 [[package]]
 name = "metallium-aead"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 dependencies = [
  "metallium-rand",
 ]
@@ -53,7 +53,7 @@ dependencies = [
 [[package]]
 name = "metallium-crypt"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 dependencies = [
  "metallium-aead",
  "metallium-ed25519",
@@ -62,32 +62,32 @@ dependencies = [
 [[package]]
 name = "metallium-driver-rt"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 
 [[package]]
 name = "metallium-ed25519"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 
 [[package]]
 name = "metallium-gfx"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 
 [[package]]
 name = "metallium-input"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 
 [[package]]
 name = "metallium-loader"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 
 [[package]]
 name = "metallium-map"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 dependencies = [
  "metallium-ed25519",
 ]
@@ -95,7 +95,7 @@ dependencies = [
 [[package]]
 name = "metallium-programs"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"
 dependencies = [
  "metallium-crypt",
  "metallium-loader",
@@ -105,4 +105,4 @@ dependencies = [
 [[package]]
 name = "metallium-rand"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=d6a78df#d6a78df1fac156bdf54015e480c156fb4d856fc9"

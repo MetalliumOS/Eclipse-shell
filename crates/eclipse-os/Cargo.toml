@@ -11,7 +11,7 @@ eclipse-server = { path = "../eclipse-server" }
 # presenting the compositor's frames (next to this repository, like Eclipse-ui)
 metallium-surface = { path = "../../../Metallium-graphics/crates/metallium-surface" }
 # the OS Makefile points this at its own copy when it builds a desktop
-metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
 
 [lints]
 workspace = true

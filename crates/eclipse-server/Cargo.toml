@@ -13,7 +13,7 @@ std = []
 [dependencies]
 eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
 # the 5x9 bitmap font (the error bar)
-metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
+metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
 eclipse-client = { path = "../../../Eclipse-ui/crates/eclipse-client", optional = true }
 
 [dev-dependencies]
