@@ -2,10 +2,16 @@
 use alloc::vec::Vec;
 use eclipse_ui::theme;
 use eclipse_server::Rect;
+use metallium_draw::{CommandList, Full, NoImages};
+use metallium_draw_soft::render;
 use metallium_gfx::{Canvas, Rect as G};
 
 fn g(r: Rect) -> G {
     G::new(r.x, r.y, r.w, r.h)
+}
+
+fn d(r: Rect) -> metallium_draw::Rect {
+    metallium_draw::Rect::new(r.x, r.y, r.w, r.h)
 }
 
 fn inflate(r: Rect, d: i32) -> Rect {
@@ -75,12 +81,19 @@ impl Nav {
 
     /// `keyboard`: the on-screen keyboard is up, and Back will hide it (the triangle points down meanwhile).
     pub fn draw(&self, c: &mut Canvas, pressed: Option<Button>, keyboard: bool, pal: &theme::Palette) {
+        let mut l = CommandList::new();
+        let _ = self.record(&mut l, pressed, keyboard, pal);
+        render(&l, &NoImages, c);
+    }
+
+    /// [`draw`](Self::draw) recorded into a command list (see `metallium-draw`).
+    pub fn record(&self, l: &mut CommandList, pressed: Option<Button>, keyboard: bool, pal: &theme::Palette) -> Result<(), Full> {
         let (bg, icon, pressed_bg) = bar_colours(pal);
-        c.fill(g(self.bar), bg);
+        l.fill(d(self.bar), bg)?;
         for b in [Button::Back, Button::Home, Button::Recents] {
             let cell = self.cell(b);
             if pressed == Some(b) {
-                c.fill_round(g(inflate(cell, -(cell.h / 8))), cell.h / 3, pressed_bg, 255);
+                l.fill_round(d(inflate(cell, -(cell.h / 8))), cell.h / 3, pressed_bg, 255)?;
             }
             let (cx, cy) = (cell.x + cell.w / 2, cell.y + cell.h / 2);
             let r = (self.bar.h / 5).max(7);
@@ -91,15 +104,16 @@ impl Nav {
                     } else {
                         [p(cx + r * 2 / 3, cy - r), p(cx + r * 2 / 3, cy + r), p(cx - r, cy)]
                     };
-                    c.fill_poly(&poly, icon, 255);
+                    l.poly(&poly, icon, 255)?;
                 }
-                Button::Home => c.fill_disc(p(cx, cy), r * 9 / 10 * 16, icon, 255),
+                Button::Home => l.disc(p(cx, cy), r * 9 / 10 * 16, icon, 255)?,
                 Button::Recents => {
                     let sq = Rect::new(cx - r, cy - r, 2 * r, 2 * r);
-                    c.fill_round(g(sq), r / 4, icon, 255);
+                    l.fill_round(d(sq), r / 4, icon, 255)?;
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -238,5 +252,29 @@ pub fn draw_recents(c: &mut Canvas, strip: &Strip, entries: &[Entry<'_>], scroll
         let t = "CLOSE ALL";
         let r = strip.close_all;
         c.label(r.x + (r.w - f.small.width(t)) / 2, r.y + (r.h - f.small.line_height()) / 2, f.small, pal.foreground, 255, t);
+    }
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+
+    /// The bar in every state on a canvas, hashed: taken from the code that drew straight on the canvas, before the bar was recorded into a command list.
+    #[test]
+    fn drawing_the_bar_is_pixel_for_pixel_what_it_was() {
+        let mut all = Vec::new();
+        for (w, h) in [(360, 640), (1080, 2340), (200, 90)] {
+            let nav = Nav::new(w, h);
+            for pal in [theme::Palette::DARK, theme::Palette::LIGHT] {
+                for pressed in [None, Some(Button::Back), Some(Button::Home), Some(Button::Recents)] {
+                    for kbd in [false, true] {
+                        let mut px = alloc::vec![0x404040u32; (w * h) as usize];
+                        nav.draw(&mut Canvas::new(&mut px, w, h, w), pressed, kbd, &pal);
+                        all.extend(px);
+                    }
+                }
+            }
+        }
+        assert_eq!(all.iter().fold(0xcbf29ce484222325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100000001b3)), 7110110146433160155);
     }
 }

@@ -108,6 +108,8 @@ dependencies = [
  "eclipse-proto",
  "eclipse-server",
  "eclipse-ui",
+ "metallium-draw",
+ "metallium-draw-soft",
  "metallium-gfx",
  "metallium-input",
  "shell-core",
