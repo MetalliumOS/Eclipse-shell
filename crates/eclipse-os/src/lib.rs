@@ -12,8 +12,8 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use metallium_swapchain::{copy_rect, Rect as SwRect, Swapchain};
-use eclipse_server::{Host, Input, Limits, Policy, Program, Rect, Server, ShmId, Task};
+use metallium_surface::{copy_rect, BufferDesc, Format, Note, Outcome, Presenter, Proto, Rect as SwRect, Transport};
+use eclipse_server::{Host, Input, Limits, Policy, Program, Server, ShmId, Task};
 use metallium_driver_rt::proto::gpu::{GPU_FLUSH2, GPU_INFO};
 use metallium_driver_rt::proto::input::{ev, INPUT_POLL, INPUT_WAIT};
 use metallium_driver_rt::{call, mem_map, svc, va, CAP_GRANT, CAP_REVOKE, CLOCK, IPC_RECV, IPC_REPLY, MEM_MAP, SLEEP, SLEEP_US, SYSINFO};
@@ -262,10 +262,22 @@ pub struct Config {
     pub sessions: u64,
 }
 
-/// The second buffer of tty 0 and the state of flipping between it and `Os::fb` (the bookkeeping is `metallium-swapchain`'s).
-struct Two {
-    fb2: &'static mut [u32],
-    chain: Swapchain,
+/// The calls the presenter makes: to the display driver, and on the fence it raises.
+struct GpuLink {
+    gpu: u64,
+}
+
+impl Transport for GpuLink {
+    fn call(&mut self, words: [u64; 3]) -> Option<[u64; 3]> {
+        let (st, r) = call(self.gpu, words);
+        (st == 0).then_some(r)
+    }
+    fn fence_wait(&mut self, fence: u64, value: u64) -> bool {
+        svc(FENCE_WAIT, fence, value, PRESENT_PATIENCE_TICKS, 0, 0)[0] as i64 == 0
+    }
+    fn fence_close(&mut self, fence: u64) {
+        svc(CAP_REVOKE, fence, 1, 0, 0, 0);
+    }
 }
 
 /// The compositor on the machine, one step at a time.
@@ -279,11 +291,10 @@ pub struct Os {
     last_tick: u64,
     /// Input the driver returned while the window manager was waiting for it (`pause`); delivered by the next `step`.
     waiting: [u64; 3],
-    /// The fence of presents (0: none: presents are answered when done) and the number of the last frame the driver took and may still be copying (0: none).
-    fence: u64,
-    pending: u64,
-    /// The second scanout buffer and where the flips stand, when the machine has one (else presents go to `fb` as before).
-    two: Option<Two>,
+    /// Shows the frames (flush, asynchronous flush, or flip between `fb` and `fb2`: `metallium-surface`).
+    presenter: Presenter<GpuLink>,
+    /// The second scanout buffer of tty 0, when the machine has one.
+    fb2: Option<&'static mut [u32]>,
     /// The look last given to the session service.
     look_sent: u32,
 }
@@ -320,15 +331,18 @@ impl Os {
         }
         metallium_driver_rt::println!("[eclipse] up: {w} x {h}");
         let fence = open_present_fence(cfg.gpu).unwrap_or(0);
-        let two = if mem_map(BACK_SLOT, cfg.fb_handle + BACK_HANDLE_OFFSET, true) == 0 {
+        let fb2 = if mem_map(BACK_SLOT, cfg.fb_handle + BACK_HANDLE_OFFSET, true) == 0 {
             // SAFETY: as for `fb`: the second buffer is the same size, mapped writable for the life of this task, and only this slice of it is ever made.
             let fb2: &'static mut [u32] = unsafe { words(va(cfg.fb_handle + BACK_HANDLE_OFFSET), (w * h) as usize) };
             metallium_driver_rt::println!("[eclipse] two scanout buffers: frames are drawn while the last one is copied");
-            Some(Two { fb2, chain: Swapchain::new(w, h, 0) })
+            Some(fb2)
         } else {
             None
         };
-        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, fence, pending: 0, two }
+        let proto = Proto { flush2: GPU_FLUSH2, flip: GPU_FLIP, async_flag: PRESENT_ASYNC, buffer_shift: BUFFER_SHIFT as u32, back_buffer: BACK_BUFFER };
+        let desc = BufferDesc::new(w, h, w, Format::Xrgb8888).expect("the screen's size is a buffer's");
+        let presenter = Presenter::new(GpuLink { gpu: cfg.gpu }, proto, desc, fence, fb2.is_some());
+        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, presenter, fb2 }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.
@@ -386,87 +400,51 @@ impl Os {
             self.server.launch_result(&mut self.host, id.split('#').next().unwrap_or(&id), ok, &text);
         }
         if self.server.needs_render() {
-            if self.two.is_some() {
-                self.flip_frame();
-            } else {
-                self.wait_for_frame(); // (the driver may still be reading the frame before this one: nothing is drawn until it has it)
-                let rects = self.server.render(&mut self.host, self.fb, self.w);
-                self.present(&rects);
-            }
+            self.render_frame();
             busy = true;
         }
         busy
     }
 
-    /// One frame with two buffers: bring the one not on the screen up to date, draw into it, and have the driver copy what changed and show it. The driver answers once it has the
-    /// request, so this task goes on while the host copies; nothing is waited for, because the driver does one request at a time and so is done with the frame before when it takes the next.
-    fn flip_frame(&mut self) {
+    /// One frame: the presenter says which buffer to draw in and what to bring up to date first, the server draws, and the driver is told what changed (it may still be
+    /// copying the frame before this one when a fence is in use: the presenter waits for it first). A driver that was restarted makes the frame start over, drawn whole.
+    fn render_frame(&mut self) {
         let (w, h) = self.server.screen();
-        let to_sw = |r: &Rect| SwRect::new(r.x, r.y, r.w, r.h);
-        for attempt in 0..2 {
-            let Some(two) = self.two.as_mut() else { return };
-            let (draw, from, everything) = {
-                let f = two.chain.begin();
-                (f.draw, f.from, f.everything)
-            };
-            if everything {
+        loop {
+            let f = self.presenter.begin_frame();
+            if f.everything {
                 self.server.damage_all(); // (the whole picture is drawn: nothing in the buffer is trusted, and nothing needs copying)
             }
-            let (front_fb, back_fb): (&[u32], &mut [u32]) = if from == 0 { (&*self.fb, &mut *two.fb2) } else { (&*two.fb2, &mut *self.fb) };
-            for r in two.chain.begin().catch_up {
-                copy_rect(front_fb, back_fb, self.w, w, h, *r);
+            let rects = match self.fb2.as_deref_mut() {
+                Some(fb2) if f.draw == 1 => {
+                    for r in &f.catch_up {
+                        copy_rect(&*self.fb, fb2, self.w, w, h, *r);
+                    }
+                    self.server.render(&mut self.host, fb2, self.w)
+                }
+                Some(fb2) => {
+                    for r in &f.catch_up {
+                        copy_rect(&*fb2, self.fb, self.w, w, h, *r);
+                    }
+                    self.server.render(&mut self.host, self.fb, self.w)
+                }
+                None => self.server.render(&mut self.host, self.fb, self.w),
+            };
+            let changed: Vec<SwRect> = rects.iter().map(|r| SwRect::new(r.x, r.y, r.w, r.h)).collect();
+            let outcome = self.presenter.end_frame(&changed);
+            for note in self.presenter.take_notes() {
+                match note {
+                    Note::FenceAbandoned => metallium_driver_rt::println!("[eclipse] the display driver did not finish a frame: presents are synchronous from now on"),
+                    Note::FlipRefused(why) => metallium_driver_rt::println!("[eclipse] the display driver does not flip ({why:?}): one scanout buffer from now on"),
+                }
             }
-            let rects = self.server.render(&mut self.host, back_fb, self.w);
-            let changed: Vec<SwRect> = rects.iter().map(to_sw).collect();
-            let send = two.chain.send_list(&changed);
-            let word = |r: &SwRect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
-            let which = if draw == 0 { 0 } else { BACK_BUFFER };
-            let flag = if self.fence != 0 { PRESENT_ASYNC } else { 0 };
-            let (st, r) = call(
-                self.cfg.gpu,
-                [GPU_FLIP | which << BUFFER_SHIFT | flag | two.chain.generation() << 32, send.first().map_or(0, word), send.get(1).map_or(0, word)],
-            );
-            if st == 0 && r[0] == 0 {
-                two.chain.presented();
-                return;
-            }
-            if st == 0 && r[0] == 4 && attempt == 0 {
-                // the driver is another run of the driver (or had never been asked): its copy of the picture is gone. Draw the whole thing again, into the same buffer
-                two.chain.wrong_generation(r[1]);
-                continue;
-            }
-            two.chain.refused();
-            // refused (a driver without this call, or a task that may not flip): back to presenting buffer 0 as before, and draw it all again
-            metallium_driver_rt::println!("[eclipse] the display driver does not flip ({st} {}): one scanout buffer from now on", r[0]);
-            self.two = None;
-            self.server.damage_all();
-            return;
-        }
-    }
-
-    /// Wait until the driver has finished with the frame it was last given. A fence that does not come (the driver was restarted, or is stuck) ends the use of fences: from then
-    /// on presents are answered when done, as without them.
-    fn wait_for_frame(&mut self) {
-        if self.pending == 0 {
-            return;
-        }
-        let r = svc(FENCE_WAIT, self.fence, self.pending, PRESENT_PATIENCE_TICKS, 0, 0)[0] as i64;
-        self.pending = 0;
-        if r != 0 {
-            metallium_driver_rt::println!("[eclipse] the display driver did not finish a frame ({r}): presents are synchronous from now on");
-            svc(CAP_REVOKE, self.fence, 1, 0, 0, 0);
-            self.fence = 0;
-        }
-    }
-
-    /// Present changed rectangles, two per `GPU_FLUSH2`: with a fence the driver answers once it has the rectangles and copies them while this task goes on.
-    fn present(&mut self, rects: &[Rect]) {
-        let word = |r: &Rect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
-        let flag = if self.fence != 0 { PRESENT_ASYNC } else { 0 };
-        for pair in rects.chunks(2) {
-            let (st, r) = call(self.cfg.gpu, [GPU_FLUSH2 | flag, word(&pair[0]), pair.get(1).map_or(0, word)]);
-            if st == 0 && r[0] == 0 && r[1] != 0 {
-                self.pending = r[1]; // (a later frame's number is higher: waiting for it covers the earlier ones)
+            match outcome {
+                Outcome::Presented => return,
+                Outcome::Redraw => continue,
+                Outcome::FellBack => {
+                    self.server.damage_all(); // (nothing was presented: draw it all again, into buffer 0)
+                    return;
+                }
             }
         }
     }
