@@ -768,3 +768,105 @@ fn recents_cards_fit_every_screen_at_every_text_size() {
         }
     }
 }
+
+/// Two compositors given the same inputs: one repaints only what it damages, the other repaints everything at every step. The screens must always be equal (the
+/// damage of the home screen and the recents view comes from comparing command lists, and a rectangle left out would show here as a stale pixel).
+struct Twin {
+    inc: Sim,
+    full: Sim,
+    a: [Painter; 2],
+    painted_inc: i64,
+    painted_full: i64,
+    steps: i64,
+}
+
+impl Twin {
+    fn new() -> Twin {
+        let (mut inc, mut full) = (sim(), sim());
+        let a = [Painter::connect(&mut inc, 7), Painter::connect(&mut full, 7)];
+        Twin { inc, full, a, painted_inc: 0, painted_full: 0, steps: 0 }
+    }
+
+    fn check(&mut self, what: &str) {
+        let area = |rs: &[Rect]| rs.iter().map(|r| r.w as i64 * r.h as i64).sum::<i64>();
+        self.painted_inc += area(self.inc.render());
+        self.full.server.damage_all();
+        self.painted_full += area(self.full.render());
+        self.steps += 1;
+        if let Some(i) = (0..self.inc.fb.len()).find(|&i| self.inc.fb[i] != self.full.fb[i]) {
+            let (x, y) = (i as i32 % W, i as i32 / W);
+            panic!("{what}: the incremental screen differs from the full repaint at ({x},{y}): {:x} against {:x}", self.inc.fb[i], self.full.fb[i]);
+        }
+    }
+
+    fn both(&mut self, f: impl Fn(&mut Sim)) {
+        f(&mut self.inc);
+        f(&mut self.full);
+    }
+
+    fn window(&mut self, title: &str, color: u32) {
+        let [pa, pb] = &mut self.a;
+        pa.window(&mut self.inc, 300, 200, color, title);
+        pb.window(&mut self.full, 300, 200, color, title);
+    }
+}
+
+#[test]
+fn repainting_only_the_damage_gives_the_same_screen_as_repainting_everything() {
+    let mut t = Twin::new();
+    t.check("the first frame");
+    // a swipe left to the program list and back, frame by frame
+    for (from, to) in [(900, 100), (100, 900)] {
+        t.both(|s| s.input(Input::Motion { x: from, y: 300 }));
+        t.both(|s| s.input(Input::Button { button: 1, down: true }));
+        for k in 1..=8 {
+            let x = from + (to - from) * k / 8;
+            t.both(|s| {
+                s.input(Input::Motion { x, y: 300 });
+                s.advance(16);
+            });
+            t.check("dragging the pan");
+        }
+        t.both(release);
+        for _ in 0..40 {
+            t.both(|s| s.advance(16));
+            t.check("the pan settling");
+        }
+    }
+    // pages appear: the tiles of running programs get their marker when home shows again
+    t.window("Welcome", RED);
+    t.check("a page");
+    t.window("Terminal", GREEN);
+    t.check("another page");
+    t.both(|s| tap(s, HOME_X, BAR_Y));
+    t.check("home with running programs");
+    for _ in 0..30 {
+        t.both(|s| s.advance(16));
+        t.check("home settling");
+    }
+    // the recents view: opened, scrolled, a card lifted, closed
+    t.both(|s| tap(s, RECENTS_X, BAR_Y));
+    t.check("recents");
+    let cards = PagePolicy::new(W, H).recent_cards(2);
+    let c0 = cards[0].card.center();
+    t.both(|s| s.input(Input::Motion { x: c0.0, y: c0.1 }));
+    t.both(|s| s.input(Input::Button { button: 1, down: true }));
+    for dy in [-20, -60, -120] {
+        t.both(|s| {
+            s.input(Input::Motion { x: c0.0, y: c0.1 + dy });
+            s.advance(16);
+        });
+        t.check("lifting a card");
+    }
+    t.both(release);
+    for _ in 0..20 {
+        t.both(|s| s.advance(16));
+        t.check("the card settling");
+    }
+    t.both(|s| tap(s, BACK_X, BAR_Y));
+    t.check("back from recents");
+    assert!(t.steps > 100);
+    // the point of it: over the whole run less was painted than the full repaints painted
+    // (about a quarter on this run: the pans move everything, a running marker or a lifted card moves little; half would mean the diff has stopped helping)
+    assert!(t.painted_inc * 2 < t.painted_full, "{} against {}", t.painted_inc, t.painted_full);
+}

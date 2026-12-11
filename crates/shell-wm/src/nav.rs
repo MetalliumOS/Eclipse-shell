@@ -199,7 +199,7 @@ pub struct Entry<'a> {
 }
 
 /// The pictures of a list of entries, by the id a recorded blit gives them (an entry's index): what the renderer asks for when it meets a `Blit`.
-struct Thumbs<'a>(&'a [Entry<'a>]);
+pub(crate) struct Thumbs<'a>(pub(crate) &'a [Entry<'a>]);
 
 impl Images for Thumbs<'_> {
     fn image(&self, id: ImageId) -> Option<ImageRef<'_>> {

@@ -13,6 +13,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use eclipse_proto::{keymap::mods, state, want};
 use eclipse_server::{AgentRequest, Ctl, Policy, Rect, WinId};
+use metallium_draw::{CommandList, Frame, Images, NoImages};
+use metallium_draw_soft::{render, SoftMeasure};
 use metallium_gfx::Canvas;
 use nav::{Button, Nav};
 
@@ -83,6 +85,9 @@ pub struct PagePolicy {
     titles: Vec<(WinId, String)>,
     /// What each page looked like when the recents view was opened, for its card.
     thumbs: Vec<(WinId, nav::Thumb)>,
+    /// What the background was last known to show (the list drawn for it, with each command's rectangle), so a redraw damages only what changed. None when the
+    /// background is not known (pages show, or something was painted that no redraw described): the next redraw then damages the whole screen.
+    frame: Option<Frame>,
     /// The on-screen keyboard is up (a page asked for text input), its layer, and the key the pointer is on.
     kbd: bool,
     kbd_state: osk::State,
@@ -117,6 +122,7 @@ impl PagePolicy {
             text_size: 0,
             titles: Vec::new(),
             thumbs: Vec::new(),
+            frame: None,
             kbd: false,
             kbd_state: osk::State::default(),
             kbd_down: None,
@@ -194,9 +200,55 @@ impl PagePolicy {
         self.redraw(c);
     }
 
-    fn redraw(&self, c: &mut Ctl<'_>) {
-        let s = c.screen();
-        c.damage(s);
+    /// The home screen or the recents view has changed: damage what looks different now. The background is recorded as a command list and compared with the one
+    /// the last redraw recorded (`Frame::diff`): a tile's running marker or a toast damages its own rectangle, not the screen. With pages showing there is no list, and
+    /// the whole screen is damaged as before.
+    fn redraw(&mut self, c: &mut Ctl<'_>) {
+        let screen = c.screen();
+        let new = self.with_background(|l, images| Frame::new(l.clone(), images, &SoftMeasure));
+        match (&self.frame, &new) {
+            (Some(old), Some(new)) => {
+                let bounds = metallium_draw::Rect::new(screen.x, screen.y, screen.w, screen.h);
+                for r in old.diff(new) {
+                    let r = r.intersect(&bounds);
+                    if !r.is_empty() {
+                        c.damage(Rect::new(r.x, r.y, r.w, r.h));
+                    }
+                }
+            }
+            _ => c.damage(screen),
+        }
+        self.frame = new;
+    }
+
+    /// What the background shows now, recorded as a command list, given to `f` with the images its blits use; None when pages show (the background is hidden).
+    fn with_background<R>(&self, f: impl FnOnce(&CommandList, &dyn Images) -> R) -> Option<R> {
+        if !self.home {
+            return None;
+        }
+        let m = self.shell.metrics();
+        let mut l = CommandList::new();
+        if self.recents {
+            let pages = self.recent_pages();
+            let titles: Vec<String> = pages.iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
+            let entries: Vec<nav::Entry<'_>> = pages
+                .iter()
+                .zip(&titles)
+                .map(|(p, t)| nav::Entry {
+                    title: t.as_str(),
+                    // the colour of the program's tile, or the user's accent for a page without one
+                    colour: ACCENTS[APPS.iter().find(|a| a.name == t.as_str()).map_or(self.accent, |a| a.accent) % ACCENTS.len()],
+                    thumb: self.thumbs.iter().find(|(w, _)| w == p).map(|(_, th)| th),
+                })
+                .collect();
+            let lift = self.rdrag.filter(|d| d.mode == RMode::Lift).and_then(|d| d.card.map(|i| (i, d.up)));
+            let fonts = eclipse_ui::fonts::Fonts::sized(m, self.text_size);
+            let _ = nav::record_recents(&mut l, &self.strip(), &entries, self.rscroll, lift, &fonts, &self.pal);
+            Some(f(&l, &nav::Thumbs(&entries)))
+        } else {
+            let _ = self.shell.record(&mut l, metallium_gfx::Rect::new(0, 0, m.w, m.h + self.nav.bar.h));
+            Some(f(&l, &NoImages))
+        }
     }
 
     /// Show `id` on top of everything: the other pages are hidden, it has the keyboard. The page slides up and fades in, and the page that was on top fades
@@ -668,32 +720,27 @@ impl Policy for PagePolicy {
     }
 
     fn paint_background(&mut self, fb: &mut [u32], stride: i32, clip: Rect) -> bool {
-        if !self.home {
-            return false;
-        }
         let m = self.shell.metrics();
         let mut canvas = Canvas::new(fb, m.w, m.h + self.nav.bar.h, stride);
         canvas.set_clip(metallium_gfx::Rect::new(clip.x, clip.y, clip.w, clip.h));
-        if self.recents {
-            let pages = self.recent_pages();
-            let titles: Vec<String> = pages.iter().map(|p| self.titles.iter().find(|(w, _)| w == p).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
-            let entries: Vec<nav::Entry<'_>> = pages
-                .iter()
-                .zip(&titles)
-                .map(|(p, t)| nav::Entry {
-                    title: t.as_str(),
-                    // the colour of the program's tile, or the user's accent for a page without one
-                    colour: ACCENTS[APPS.iter().find(|a| a.name == t.as_str()).map_or(self.accent, |a| a.accent) % ACCENTS.len()],
-                    thumb: self.thumbs.iter().find(|(w, _)| w == p).map(|(_, th)| th),
-                })
-                .collect();
-            let lift = self.rdrag.filter(|d| d.mode == RMode::Lift).and_then(|d| d.card.map(|i| (i, d.up)));
-            let f = eclipse_ui::fonts::Fonts::sized(m, self.text_size);
-            nav::draw_recents(&mut canvas, &self.strip(), &entries, self.rscroll, lift, &f, &self.pal);
-        } else {
-            self.shell.draw(&mut canvas);
+        let known = self.frame.as_ref();
+        let painted = self.with_background(|l, images| {
+            render(l, images, &mut canvas);
+            known.is_some_and(|f| f.list.same_commands(l))
+        });
+        match painted {
+            None => {
+                self.frame = None;
+                false
+            }
+            Some(matches) => {
+                // (what was painted is not what the last redraw recorded: the screen no longer shows that, so the next redraw starts from nothing)
+                if !matches {
+                    self.frame = None;
+                }
+                true
+            }
         }
-        true
     }
 
     fn paint_overlay(&mut self, fb: &mut [u32], stride: i32, clip: Rect) {
