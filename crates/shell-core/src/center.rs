@@ -8,6 +8,10 @@ use alloc::string::String;
 use eclipse_ui::fonts::Fonts;
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::theme::{Palette, ACCENTS, ON_ACCENT};
+use crate::d;
+use eclipse_ui::metro::face_of;
+use metallium_draw::{CommandList, Full, NoImages};
+use metallium_draw_soft::render;
 use metallium_gfx::typeface::{self, Face};
 use metallium_gfx::{Canvas, Rect};
 
@@ -238,26 +242,41 @@ impl Center {
 
     /// The status bar.
     pub fn draw_bar(&self, c: &mut Canvas) {
+        let mut l = CommandList::new();
+        let _ = self.record_bar(&mut l);
+        render(&l, &NoImages, c);
+    }
+
+    /// [`draw_bar`](Self::draw_bar) recorded into a command list (see `metallium-draw`).
+    pub fn record_bar(&self, l: &mut CommandList) -> Result<(), Full> {
         let face = bar_face(&self.m, self.text_size);
         let b = self.bar;
-        c.fill(b, self.pal.background);
+        l.fill(d(b), self.pal.background)?;
         let cy = b.y + (b.h - face.line_height()) / 2;
         let time = self.time.as_ref().map(|(t, _)| t.as_str());
         if let Some(t) = time {
-            c.label(self.m.margin, cy, face, self.pal.foreground, 255, t);
+            l.label(self.m.margin, cy, face_of(face), self.pal.foreground, 255, t)?;
         }
+        Ok(())
     }
 
     /// The open panel, and a shade over what is below it. `screen_h` is the height of the area to shade. Metro, like the start screen: the page's own
     /// background and square tiles in the accent with their names under them.
     pub fn draw_panel(&self, c: &mut Canvas, screen_h: i32) {
+        let mut l = CommandList::new();
+        let _ = self.record_panel(&mut l, screen_h);
+        render(&l, &NoImages, c);
+    }
+
+    /// [`draw_panel`](Self::draw_panel) recorded into a command list.
+    pub fn record_panel(&self, l: &mut CommandList, screen_h: i32) -> Result<(), Full> {
         if !self.open {
-            return;
+            return Ok(());
         }
         let p = self.panel();
-        c.fill_blend(Rect::new(0, p.bottom(), p.w, screen_h - p.bottom()), 0x000000, 160);
-        c.fill(Rect::new(0, self.bar.bottom(), p.w, p.h - self.bar.h), self.pal.background);
-        c.fill(Rect::new(0, p.bottom() - 1, p.w, 1), self.pal.line);
+        l.fill_blend(d(Rect::new(0, p.bottom(), p.w, screen_h - p.bottom())), 0x000000, 160)?;
+        l.fill(d(Rect::new(0, self.bar.bottom(), p.w, p.h - self.bar.h)), self.pal.background)?;
+        l.fill(d(Rect::new(0, p.bottom() - 1, p.w, 1)), self.pal.line)?;
         let label_face = self.label_face();
         let accent = ACCENTS[self.accent];
         for (i, (label, a)) in QUICK.iter().enumerate() {
@@ -265,8 +284,8 @@ impl Center {
             let armed = matches!(self.armed, Some((b, _)) if b == *a);
             // "Tap again": a warning colour, whatever the accent is
             let bg = if armed { DANGER } else { accent };
-            c.fill(r, bg);
-            draw_glyph(c, r, *a, ON_ACCENT, bg);
+            l.fill(d(r), bg)?;
+            record_glyph(l, r, *a, ON_ACCENT, bg)?;
             let text = if armed { "Tap again" } else { *label };
             let ink = if armed { DANGER_TEXT } else { self.pal.foreground };
             // one line, or split at the space where the tile is too narrow for it
@@ -276,9 +295,10 @@ impl Center {
             };
             for (k, line) in [one, two].into_iter().enumerate() {
                 let tx = r.x + (r.w - label_face.width(line)) / 2;
-                c.label(tx.max(0), r.bottom() + 6 + k as i32 * label_face.line_height(), label_face, ink, 255, line);
+                l.label(tx.max(0), r.bottom() + 6 + k as i32 * label_face.line_height(), face_of(label_face), ink, 255, line)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -293,7 +313,7 @@ fn pt(x: i32, y: i32) -> (i32, i32) {
 }
 
 /// A simple line icon for a quick action, in the top left of its tile.
-fn draw_glyph(c: &mut Canvas, r: Rect, a: Action, ink: u32, bg: u32) {
+fn record_glyph(l: &mut CommandList, r: Rect, a: Action, ink: u32, bg: u32) -> Result<(), Full> {
     let s = (r.w * 2 / 5).clamp(14, 44);
     let (x, y) = (r.x + (r.w - s) / 2, r.y + (r.h - s) / 2);
     let (cx, cy) = (x + s / 2, y + s / 2);
@@ -303,46 +323,47 @@ fn draw_glyph(c: &mut Canvas, r: Rect, a: Action, ink: u32, bg: u32) {
             // three sliders
             for k in 0..3 {
                 let ly = y + s * (k + 1) / 4;
-                c.line(pt(x, ly), pt(x + s, ly), w, ink, 255);
+                l.line(pt(x, ly), pt(x + s, ly), w, ink, 255)?;
                 let kx = x + s * [3, 1, 2][k as usize] / 4;
-                c.fill_disc(pt(kx, ly), 4 * 16, ink, 255);
+                l.disc(pt(kx, ly), 4 * 16, ink, 255)?;
             }
         }
         Action::SwitchUser => {
             // two arrows, one each way
-            c.line(pt(x, cy - s / 5), pt(x + s, cy - s / 5), w, ink, 255);
-            c.fill_poly(&[pt(x + s, cy - s / 5 - 5), pt(x + s + 6, cy - s / 5), pt(x + s, cy - s / 5 + 5)], ink, 255);
-            c.line(pt(x, cy + s / 5), pt(x + s, cy + s / 5), w, ink, 255);
-            c.fill_poly(&[pt(x, cy + s / 5 - 5), pt(x - 6, cy + s / 5), pt(x, cy + s / 5 + 5)], ink, 255);
+            l.line(pt(x, cy - s / 5), pt(x + s, cy - s / 5), w, ink, 255)?;
+            l.poly(&[pt(x + s, cy - s / 5 - 5), pt(x + s + 6, cy - s / 5), pt(x + s, cy - s / 5 + 5)], ink, 255)?;
+            l.line(pt(x, cy + s / 5), pt(x + s, cy + s / 5), w, ink, 255)?;
+            l.poly(&[pt(x, cy + s / 5 - 5), pt(x - 6, cy + s / 5), pt(x, cy + s / 5 + 5)], ink, 255)?;
         }
         Action::Logout => {
             // a door frame and an arrow leaving it
-            c.line(pt(x, y), pt(x, y + s), w, ink, 255);
-            c.line(pt(x, y), pt(x + s / 2, y), w, ink, 255);
-            c.line(pt(x, y + s), pt(x + s / 2, y + s), w, ink, 255);
-            c.line(pt(x + s / 3, cy), pt(x + s, cy), w, ink, 255);
-            c.fill_poly(&[pt(x + s, cy - 6), pt(x + s + 7, cy), pt(x + s, cy + 6)], ink, 255);
+            l.line(pt(x, y), pt(x, y + s), w, ink, 255)?;
+            l.line(pt(x, y), pt(x + s / 2, y), w, ink, 255)?;
+            l.line(pt(x, y + s), pt(x + s / 2, y + s), w, ink, 255)?;
+            l.line(pt(x + s / 3, cy), pt(x + s, cy), w, ink, 255)?;
+            l.poly(&[pt(x + s, cy - 6), pt(x + s + 7, cy), pt(x + s, cy + 6)], ink, 255)?;
         }
         Action::Shutdown => {
             // the power symbol: a broken ring and a stroke through the gap
             let rr = s / 2;
-            c.fill_disc(pt(cx, cy), rr * 16, ink, 255);
-            c.fill_disc(pt(cx, cy), (rr - 3) * 16, bg, 255);
-            c.fill(Rect::new(cx - 5, y - 2, 10, rr), bg);
-            c.line(pt(cx, y - 1), pt(cx, cy), w, ink, 255);
+            l.disc(pt(cx, cy), rr * 16, ink, 255)?;
+            l.disc(pt(cx, cy), (rr - 3) * 16, bg, 255)?;
+            l.fill(d(Rect::new(cx - 5, y - 2, 10, rr)), bg)?;
+            l.line(pt(cx, y - 1), pt(cx, cy), w, ink, 255)?;
         }
         Action::Bootloader => {
             // a chip: a square with pins
             let q = Rect::new(x + s / 5, y + s / 5, s * 3 / 5, s * 3 / 5);
-            c.fill(q, ink);
+            l.fill(d(q), ink)?;
             for k in 0..3 {
                 let o = q.y + q.h * (k * 2 + 1) / 6;
-                c.line(pt(x, o), pt(q.x, o), 2 * 16, ink, 255);
-                c.line(pt(q.right(), o), pt(x + s, o), 2 * 16, ink, 255);
+                l.line(pt(x, o), pt(q.x, o), 2 * 16, ink, 255)?;
+                l.line(pt(q.right(), o), pt(x + s, o), 2 * 16, ink, 255)?;
             }
         }
         Action::Launch(_) => {}
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -456,5 +477,38 @@ mod tests {
             let mut px = vec![0u32; (w * h) as usize];
             c.draw_panel(&mut Canvas::new(&mut px, w, h, w), h);
         }
+    }
+
+    /// The status bar and the action center in many states, hashed: taken from the code that drew straight on the canvas, before they were recorded into command lists.
+    #[test]
+    fn drawing_the_bar_and_the_panel_is_pixel_for_pixel_what_it_was() {
+        let mut all = alloc::vec::Vec::new();
+        for &(w, h) in SCREENS {
+            for (pal, accent, text) in [(Palette::DARK, 0, 0), (Palette::LIGHT, 3, 1), (Palette::DARK, 6, 2)] {
+                for time in [None, Some(("13:05".into(), "Wednesday 9 December 2026".into()))] {
+                    for state in 0..3 {
+                        // 0: closed, 1: open, 2: open with Log out waiting for its second tap
+                        let mut c = Center::new(w, h);
+                        c.set_look(pal, accent, text);
+                        c.set_time(time.clone());
+                        if state > 0 {
+                            c.open();
+                        }
+                        if state == 2 {
+                            let r = c.tile_rect(1);
+                            let t = (r.x + r.w / 2, r.y + r.h / 2);
+                            tap(&mut c, t.0, t.1, 100);
+                            assert!(c.armed.is_some());
+                        }
+                        let mut px = vec![0x404040u32; (w * h) as usize];
+                        let mut canvas = Canvas::new(&mut px, w, h, w);
+                        c.draw_bar(&mut canvas);
+                        c.draw_panel(&mut canvas, h);
+                        all.extend(px);
+                    }
+                }
+            }
+        }
+        assert_eq!(all.iter().fold(0xcbf29ce484222325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100000001b3)), 1998711052348472137);
     }
 }

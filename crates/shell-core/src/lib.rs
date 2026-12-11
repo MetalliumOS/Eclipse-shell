@@ -416,7 +416,7 @@ fn record_arrow(l: &mut CommandList, r: Rect, ink: u32, bg: u32) -> Result<(), F
 }
 
 /// A rectangle for the command list.
-fn d(r: Rect) -> metallium_draw::Rect {
+pub(crate) fn d(r: Rect) -> metallium_draw::Rect {
     metallium_draw::Rect::new(r.x, r.y, r.w, r.h)
 }
 
