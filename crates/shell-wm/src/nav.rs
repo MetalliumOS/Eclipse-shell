@@ -2,8 +2,10 @@
 use alloc::vec::Vec;
 use eclipse_ui::theme;
 use eclipse_server::Rect;
-use metallium_draw::{CommandList, Full, NoImages};
+use eclipse_ui::metro::face_of;
+use metallium_draw::{CommandList, Full, ImageId, ImageRef, Images, NoImages};
 use metallium_draw_soft::render;
+use metallium_gfx::typeface::Face;
 use metallium_gfx::{Canvas, Rect as G};
 
 fn g(r: Rect) -> G {
@@ -196,15 +198,37 @@ pub struct Entry<'a> {
     pub thumb: Option<&'a Thumb>,
 }
 
+/// The pictures of a list of entries, by the id a recorded blit gives them (an entry's index): what the renderer asks for when it meets a `Blit`.
+struct Thumbs<'a>(&'a [Entry<'a>]);
+
+impl Images for Thumbs<'_> {
+    fn image(&self, id: ImageId) -> Option<ImageRef<'_>> {
+        let t = self.0.get(id.0 as usize)?.thumb?;
+        Some(ImageRef { px: &t.px, w: t.w as i32, h: t.h as i32, stride: t.w as i32 })
+    }
+}
+
+/// `s` in `face` centred in `r`, at opacity `alpha` (as `Canvas::label_centered`).
+fn centered(l: &mut CommandList, r: Rect, face: &Face, color: u32, alpha: u32, s: &str) -> Result<(), Full> {
+    l.label(r.x + (r.w - face.width(s)) / 2, r.y + (r.h - face.line_height()) / 2, face_of(face), color, alpha, s)
+}
+
 /// Draw the recents view laid out by `strip`, scrolled `scroll`: the running pages, newest first. `lift` is a card being dragged up (its index and how far,
 /// pixels): it follows the finger and fades.
 pub fn draw_recents(c: &mut Canvas, strip: &Strip, entries: &[Entry<'_>], scroll: i32, lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts, pal: &theme::Palette) {
+    let mut l = CommandList::new();
+    let _ = record_recents(&mut l, strip, entries, scroll, lift, f, pal);
+    render(&l, &Thumbs(entries), c);
+}
+
+/// [`draw_recents`] recorded into a command list (see `metallium-draw`). A card's picture is recorded as a blit of `ImageId(i)` for the entry `i`: the renderer is
+/// given the same entries (as [`draw_recents`] does) to find the pixels.
+pub fn record_recents(l: &mut CommandList, strip: &Strip, entries: &[Entry<'_>], scroll: i32, lift: Option<(usize, i32)>, f: &eclipse_ui::fonts::Fonts, pal: &theme::Palette) -> Result<(), Full> {
     let area = strip.area;
-    c.fill(g(area), pal.background);
+    l.fill(d(area), pal.background)?;
     if entries.is_empty() {
         let t = "No programs are running";
-        c.label(area.x + (area.w - f.body.width(t)) / 2, area.y + (area.h - f.body.line_height()) / 2, f.body, pal.subtle, 255, t);
-        return;
+        return l.label(area.x + (area.w - f.body.width(t)) / 2, area.y + (area.h - f.body.line_height()) / 2, face_of(f.body), pal.subtle, 255, t);
     }
     for (i, (card, e)) in strip.cards(entries.len(), scroll).iter().zip(entries).enumerate() {
         if card.card.right() < area.x || card.card.x > area.right() {
@@ -215,44 +239,45 @@ pub fn draw_recents(c: &mut Canvas, strip: &Strip, entries: &[Entry<'_>], scroll
             _ => 0,
         };
         let fade = (255 - up * 255 / (2 * strip.h.max(1))).clamp(60, 255) as u32;
-        let (l, k, x) = (card.label, card.card, card.close);
-        let (l, k, x) = (Rect::new(l.x, l.y - up, l.w, l.h), Rect::new(k.x, k.y - up, k.w, k.h), Rect::new(x.x, x.y - up, x.w, x.h));
+        let (lb, k, x) = (card.label, card.card, card.close);
+        let (lb, k, x) = (Rect::new(lb.x, lb.y - up, lb.w, lb.h), Rect::new(k.x, k.y - up, k.w, k.h), Rect::new(x.x, x.y - up, x.w, x.h));
         // the name line: the program's colour as a small square with its initial, its name, and the cross
-        let sq = (l.h * 3 / 5).max(16);
-        let sr = G::new(l.x, l.y + (l.h - sq) / 2, sq, sq);
-        c.fill_blend(sr, e.colour, fade);
+        let sq = (lb.h * 3 / 5).max(16);
+        let sr = Rect::new(lb.x, lb.y + (lb.h - sq) / 2, sq, sq);
+        l.fill_blend(d(sr), e.colour, fade)?;
         let initial: alloc::string::String = e.title.chars().take(1).collect();
-        c.label_centered(sr, f.small, theme::ON_ACCENT, fade, &initial);
+        centered(l, sr, f.small, theme::ON_ACCENT, fade, &initial)?;
         let tx = sr.right() + 10;
         let n = f.body.fit(e.title, (x.x - tx - 4).max(0));
         let shown: alloc::string::String = e.title.chars().take(n).collect();
-        c.label(tx, l.y + (l.h - f.body.line_height()) / 2, f.body, pal.foreground, fade, &shown);
+        l.label(tx, lb.y + (lb.h - f.body.line_height()) / 2, face_of(f.body), pal.foreground, fade, &shown)?;
         let (cx, cy, r) = (x.x + x.w / 2, x.y + x.h / 2, (x.w / 6).max(5));
         for (a, b) in [((cx - r, cy - r), (cx + r, cy + r)), ((cx - r, cy + r), (cx + r, cy - r))] {
-            c.line(p(a.0, a.1), p(b.0, b.1), 2 * 16 + 8, pal.foreground, fade);
+            l.line(p(a.0, a.1), p(b.0, b.1), 2 * 16 + 8, pal.foreground, fade)?;
         }
         // the picture, or the program's colour where there is none
         match e.thumb.filter(|t| t.w == k.w as usize && t.h == k.h as usize) {
-            Some(t) if fade == 255 => c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y),
-            Some(t) => {
-                c.blit(&t.px, t.w as i32, t.h as i32, t.w as i32, k.x, k.y);
-                c.fill_blend(g(k), pal.background, 255 - fade);
+            Some(_) if fade == 255 => l.blit(ImageId(i as u32), k.x, k.y)?,
+            Some(_) => {
+                l.blit(ImageId(i as u32), k.x, k.y)?;
+                l.fill_blend(d(k), pal.background, 255 - fade)?;
             }
             None => {
-                c.fill_blend(g(k), pal.panel, fade);
-                c.label_centered(g(k), f.title, pal.subtle, fade, e.title);
+                l.fill_blend(d(k), pal.panel, fade)?;
+                centered(l, k, f.title, pal.subtle, fade, e.title)?;
             }
         }
         // a hairline, so a page the colour of the background still has an edge
-        for r in [G::new(k.x, k.y, k.w, 1), G::new(k.x, k.bottom() - 1, k.w, 1), G::new(k.x, k.y, 1, k.h), G::new(k.right() - 1, k.y, 1, k.h)] {
-            c.fill(r, pal.line);
+        for r in [Rect::new(k.x, k.y, k.w, 1), Rect::new(k.x, k.bottom() - 1, k.w, 1), Rect::new(k.x, k.y, 1, k.h), Rect::new(k.right() - 1, k.y, 1, k.h)] {
+            l.fill(d(r), pal.line)?;
         }
     }
     if entries.len() > 1 {
         let t = "CLOSE ALL";
         let r = strip.close_all;
-        c.label(r.x + (r.w - f.small.width(t)) / 2, r.y + (r.h - f.small.line_height()) / 2, f.small, pal.foreground, 255, t);
+        l.label(r.x + (r.w - f.small.width(t)) / 2, r.y + (r.h - f.small.line_height()) / 2, face_of(f.small), pal.foreground, 255, t)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -276,5 +301,38 @@ mod draw_tests {
             }
         }
         assert_eq!(all.iter().fold(0xcbf29ce484222325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100000001b3)), 7110110146433160155);
+    }
+
+    /// The recents view in several states, hashed: taken from the code that drew straight on the canvas, before it was recorded into a command list.
+    #[test]
+    fn drawing_the_recents_is_pixel_for_pixel_what_it_was() {
+        use eclipse_ui::fonts::Fonts;
+        use eclipse_ui::metrics::Metrics;
+        let (w, h) = (360, 640);
+        let m = Metrics::for_screen(w, h);
+        let f = Fonts::for_metrics(&m);
+        let area = Rect::new(0, 0, w, h - 48);
+        let strip = Strip::new(area, 36);
+        let cards = strip.cards(5, 0);
+        let (cw, ch) = (cards[0].card.w as usize, cards[0].card.h as usize);
+        let pic = |seed: u32, w: usize, h: usize| Thumb { w, h, px: (0..w * h).map(|i| (i as u32 ^ seed).wrapping_mul(2654435761) & 0xFF_FFFF).collect() };
+        let (good, other) = (pic(1, cw, ch), pic(2, cw - 3, ch));
+        let entries = [
+            Entry { title: "Settings", colour: 0x0078D7, thumb: Some(&good) },
+            Entry { title: "Files with a rather long name indeed", colour: 0xD83B01, thumb: Some(&other) },
+            Entry { title: "Terminal", colour: 0x107C10, thumb: None },
+            Entry { title: "Clock", colour: 0x8E8CD8, thumb: Some(&good) },
+            Entry { title: "Camera", colour: 0xB4009E, thumb: None },
+        ];
+        let mut all = Vec::new();
+        for pal in [theme::Palette::DARK, theme::Palette::LIGHT] {
+            for (n, scroll, lift) in [(0, 0, None), (1, 0, None), (5, 0, None), (5, 90, None), (5, 400, None), (5, 0, Some((0, 60))), (5, 0, Some((2, 500))), (3, 30, Some((1, 20)))] {
+                let mut px = alloc::vec![0x505050u32; (w * h) as usize];
+                draw_recents(&mut Canvas::new(&mut px, w, h, w), &strip, &entries[..n.min(entries.len())], scroll, lift, &f, &pal);
+                all.extend(px);
+            }
+        }
+        assert!(all.iter().any(|&p| p != 0x505050));
+        assert_eq!(all.iter().fold(0xcbf29ce484222325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100000001b3)), 4658310094141289639);
     }
 }
