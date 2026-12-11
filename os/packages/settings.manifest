@@ -6,5 +6,6 @@ class = interactive
 permission = display
 permission = files
 permission = network
+permission = shell
 ability = sync service bin/settingsd
 ability = page ui bin/settings

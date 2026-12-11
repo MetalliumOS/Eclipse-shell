@@ -176,6 +176,9 @@ impl Page {
         if self.view == View::Section(Section::Network) {
             self.facts.ethernet = ethernet();
         }
+        if self.view == View::Section(Section::Programs) {
+            self.facts.programs = programs();
+        }
     }
 
     fn open(&mut self, v: View) {
@@ -310,6 +313,39 @@ impl Page {
             None
         }
     }
+}
+
+/// The installed programs and what each may do (what its manifest declares less what the user has taken away), from the program manager.
+fn programs() -> Option<Vec<(String, String)>> {
+    use metallium_programs::ctl;
+    let list = ctl::installed();
+    if list.is_empty() {
+        return None;
+    }
+    Some(
+        list.into_iter()
+            .map(|(id, name)| {
+                let may = match ctl::policy(&id) {
+                    Some(p) => {
+                        let names = |bits: u8| ctl::PERMISSIONS.iter().filter(|(b, _, _)| bits & b != 0).map(|(_, n, _)| *n).collect::<Vec<_>>().join(", ");
+                        let mut s = match p.effective() {
+                            0 => String::from("Nothing"),
+                            bits => names(bits),
+                        };
+                        if p.off != 0 {
+                            s.push_str(&alloc::format!(" (taken away: {})", names(p.off)));
+                        }
+                        if p.running {
+                            s.push_str(", running");
+                        }
+                        s
+                    }
+                    None => String::from("Unknown"),
+                };
+                (name, may)
+            })
+            .collect(),
+    )
 }
 
 /// The Ethernet connection as rows, from the network service.

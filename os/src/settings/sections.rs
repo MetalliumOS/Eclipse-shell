@@ -103,6 +103,8 @@ pub struct Facts {
     pub zone: String,
     /// The Ethernet connection: (label, value) rows.
     pub ethernet: Vec<(&'static str, String)>,
+    /// The installed programs: (name, what each may do), from the program manager. None where it could not be asked.
+    pub programs: Option<Vec<(String, String)>>,
     /// What the machine is (`sysinfo::rows`).
     pub about: Vec<(&'static str, String)>,
 }
@@ -182,8 +184,16 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             out.push(plain(Row::new("Notifications on the start screen", Control::Switch(false)).unavailable(NOT_YET)));
         }
         Section::Programs => {
-            out.push(plain(Row::new("Installed programs", Control::Link).unavailable(NOT_YET)));
-            out.push(plain(Row::new("Permissions", Control::Link).unavailable(NOT_YET)));
+            out.push(plain(Row::heading("Installed")));
+            match &facts.programs {
+                Some(list) => {
+                    for (name, may) in list {
+                        out.push(plain(Row::new(name, Control::Value(may))));
+                    }
+                }
+                None => out.push(plain(Row::new("Installed programs", Control::Value("The program manager did not answer.")))),
+            }
+            out.push(plain(Row::new("Change what a program may do", Control::Link).unavailable(NOT_YET)));
             out.push(plain(Row::new("Default programs", Control::Link).unavailable(NOT_YET)));
         }
         Section::Storage => {
