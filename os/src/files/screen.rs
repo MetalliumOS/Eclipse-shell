@@ -7,8 +7,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use eclipse_ui::fonts::{self, Fonts};
 use eclipse_ui::metrics::Metrics;
-use eclipse_ui::metro;
+use eclipse_ui::metro::{self, face_of};
 use eclipse_ui::theme::{Look, ON_ACCENT};
+use metallium_draw::{CommandList, Full, NoImages, Rect as GRect};
 use metallium_gfx::{Canvas, Rect};
 
 /// The colour of a problem (a folder that cannot be listed, a file that cannot be read).
@@ -249,38 +250,38 @@ impl Screen<'_> {
         Hit::None
     }
 
-    /// Draw the page scrolled by `oy` (0 or less), with row `pressed` highlighted.
-    pub fn draw(&self, c: &mut Canvas, oy: i32, pressed: Option<usize>) {
+    /// The page scrolled by `oy` (0 or less), with row `pressed` highlighted, as a command list: all of it but the lines of a text file, which are in the monospace
+    /// face at a percentage of its size and have no command (see [`Screen::draw`]).
+    pub fn record(&self, l: &mut CommandList, oy: i32, pressed: Option<usize>) -> Result<(), Full> {
         let m = self.m();
         let f = self.f(&m);
         let pal = self.look.pal();
         let accent = self.look.accent();
-        c.fill(c.bounds(), pal.background);
+        let g = |r: Rect| GRect::new(r.x, r.y, r.w, r.h);
+        l.fill(GRect::new(0, 0, self.w, self.h), pal.background)?;
         // the path to here, each part a link back to that folder (the separators subdued)
         let caps = metro::caps_face(&f);
         let crumbs = self.crumbs();
         let n = crumbs.len();
         for (k, (r, name, _)) in crumbs.iter().enumerate() {
-            c.label(r.x, r.y + oy + 6, caps, pal.foreground, 255, name);
+            l.label(r.x, r.y + oy + 6, face_of(caps), pal.foreground, 255, name)?;
             if k + 1 < n {
-                c.label(r.right() + caps.width("  "), r.y + oy + 6, caps, pal.subtle, 255, ">");
+                l.label(r.right() + caps.width("  "), r.y + oy + 6, face_of(caps), pal.subtle, 255, ">")?;
             }
         }
         let (_, title) = self.parts();
         let (title_y, top) = self.head();
         let tf = self.title_face(&title);
         let tn = tf.fit(&title, self.w - 2 * m.margin);
-        c.label(m.margin - 2, title_y + oy, tf, pal.foreground, 255, &title.chars().take(tn).collect::<String>());
-        c.label(m.margin, title_y + oy + tf.line_height(), f.small, pal.subtle, 255, &self.summary());
+        l.label(m.margin - 2, title_y + oy, face_of(tf), pal.foreground, 255, &title.chars().take(tn).collect::<String>())?;
+        l.label(m.margin, title_y + oy + tf.line_height(), face_of(f.small), pal.subtle, 255, &self.summary())?;
         match self.body {
             Body::List { entries, error } => {
                 if let Some(e) = error {
-                    c.label(m.margin, top + oy, f.body, ERR, 255, &format!("This folder cannot be opened (error {e})."));
-                    return;
+                    return l.label(m.margin, top + oy, face_of(f.body), ERR, 255, &format!("This folder cannot be opened (error {e})."));
                 }
                 if entries.is_empty() {
-                    c.label(m.margin, top + oy, f.body, pal.subtle, 255, "Nothing here yet.");
-                    return;
+                    return l.label(m.margin, top + oy, face_of(f.body), pal.subtle, 255, "Nothing here yet.");
                 }
                 let rh = self.row_h();
                 let sq = (rh - 16).min(56);
@@ -291,73 +292,90 @@ impl Screen<'_> {
                         continue;
                     }
                     if pressed == Some(i) {
-                        c.fill(Rect::new(0, y, self.w, rh), pal.panel);
+                        l.fill(GRect::new(0, y, self.w, rh), pal.panel)?;
                     }
                     let icon = Rect::new(m.margin, y + (rh - sq) / 2, sq, sq);
                     if e.dir {
-                        c.fill(icon, accent);
-                        draw_folder(c, icon, ON_ACCENT);
+                        l.fill(g(icon), accent)?;
+                        record_folder(l, icon, ON_ACCENT)?;
                     } else {
-                        c.fill(icon, pal.panel_active);
+                        l.fill(g(icon), pal.panel_active)?;
                         match extension(&e.name) {
-                            Some(ext) => c.label_centered(icon, f.small, pal.foreground, 255, &ext),
-                            None => draw_page(c, icon, pal.foreground),
+                            Some(ext) => {
+                                let (w, lh) = (f.small.width(&ext), f.small.line_height());
+                                l.label(icon.x + (icon.w - w) / 2, icon.y + (icon.h - lh) / 2, face_of(f.small), pal.foreground, 255, &ext)?
+                            }
+                            None => record_page(l, icon, pal.foreground)?,
                         }
                     }
                     let x = icon.right() + m.margin / 2 + 4;
                     let room = self.w - x - m.margin;
                     let nn = f.body.fit(&e.name, room);
                     let ty = y + (rh - f.body.line_height() - f.small.line_height()) / 2;
-                    c.label(x, ty, f.body, pal.foreground, 255, &e.name.chars().take(nn).collect::<String>());
+                    l.label(x, ty, face_of(f.body), pal.foreground, 255, &e.name.chars().take(nn).collect::<String>())?;
                     let detail = if e.dir { String::from("folder") } else { human(e.size) };
-                    c.label(x, ty + f.body.line_height(), f.small, pal.subtle, 255, &detail);
+                    l.label(x, ty + f.body.line_height(), face_of(f.small), pal.subtle, 255, &detail)?;
                 }
             }
-            Body::Text { .. } => {
-                let (scale, _, lh, _, gutter) = self.text_grid();
-                let digits = self.digits();
-                for (i, (num, text)) in self.wrapped().iter().enumerate() {
-                    let y = top + oy + i as i32 * lh;
-                    if y + lh < 0 || y > self.h {
-                        continue;
-                    }
-                    if let Some(k) = num {
-                        let s = format!("{k:>digits$}");
-                        fonts::mono_label(c, m.margin, y, scale, pal.disabled, &s);
-                    }
-                    fonts::mono_label(c, m.margin + gutter, y, scale, pal.foreground, text);
+            Body::Text { .. } => {}
+            Body::Problem { why, .. } => l.label(m.margin, top + oy, face_of(f.body), pal.subtle, 255, why)?,
+        }
+        Ok(())
+    }
+
+    /// The whole page on a canvas (for a text file, which a window cannot have drawn from a list): [`Screen::record`] drawn, then the file's lines in the monospace face.
+    pub fn draw(&self, c: &mut Canvas, oy: i32, pressed: Option<usize>) {
+        let mut l = CommandList::new();
+        let _ = self.record(&mut l, oy, pressed);
+        metallium_draw_soft::render(&l, &NoImages, c);
+        if let Body::Text { .. } = self.body {
+            let m = self.m();
+            let pal = self.look.pal();
+            let (_, top) = self.head();
+            let (scale, _, lh, _, gutter) = self.text_grid();
+            let digits = self.digits();
+            for (i, (num, text)) in self.wrapped().iter().enumerate() {
+                let y = top + oy + i as i32 * lh;
+                if y + lh < 0 || y > self.h {
+                    continue;
                 }
-            }
-            Body::Problem { why, .. } => {
-                c.label(m.margin, top + oy, f.body, pal.subtle, 255, why);
+                if let Some(k) = num {
+                    let s = format!("{k:>digits$}");
+                    fonts::mono_label(c, m.margin, y, scale, pal.disabled, &s);
+                }
+                fonts::mono_label(c, m.margin + gutter, y, scale, pal.foreground, text);
             }
         }
     }
 }
 
 /// A folder glyph in the middle of `r`: an outline with a tab.
-fn draw_folder(c: &mut Canvas, r: Rect, ink: u32) {
+fn record_folder(l: &mut CommandList, r: Rect, ink: u32) -> Result<(), Full> {
     let s = r.w * 5 / 10;
     let (x, y) = (r.x + (r.w - s) / 2, r.y + (r.h - s * 3 / 4) / 2);
     let h = s * 3 / 4;
     let t = 2;
+    let g = |x, y, w, h| GRect::new(x, y, w, h);
     // the tab, then the body's four sides
-    c.fill(Rect::new(x, y - t * 2, s * 2 / 5, t * 2), ink);
-    for b in [Rect::new(x, y, s, t), Rect::new(x, y + h - t, s, t), Rect::new(x, y, t, h), Rect::new(x + s - t, y, t, h)] {
-        c.fill(b, ink);
+    l.fill(g(x, y - t * 2, s * 2 / 5, t * 2), ink)?;
+    for b in [g(x, y, s, t), g(x, y + h - t, s, t), g(x, y, t, h), g(x + s - t, y, t, h)] {
+        l.fill(b, ink)?;
     }
+    Ok(())
 }
 
 /// A page glyph in the middle of `r`: an outline with three lines of "text".
-fn draw_page(c: &mut Canvas, r: Rect, ink: u32) {
+fn record_page(l: &mut CommandList, r: Rect, ink: u32) -> Result<(), Full> {
     let w = r.w * 4 / 10;
     let h = w * 5 / 4;
     let (x, y) = (r.x + (r.w - w) / 2, r.y + (r.h - h) / 2);
     let t = 2;
-    for b in [Rect::new(x, y, w, t), Rect::new(x, y + h - t, w, t), Rect::new(x, y, t, h), Rect::new(x + w - t, y, t, h)] {
-        c.fill(b, ink);
+    let g = |x, y, w, h| GRect::new(x, y, w, h);
+    for b in [g(x, y, w, t), g(x, y + h - t, w, t), g(x, y, t, h), g(x + w - t, y, t, h)] {
+        l.fill(b, ink)?;
     }
     for k in 1..4 {
-        c.fill(Rect::new(x + w / 5, y + h * k / 4, w * 3 / 5, t), ink);
+        l.fill(g(x + w / 5, y + h * k / 4, w * 3 / 5, t), ink)?;
     }
+    Ok(())
 }

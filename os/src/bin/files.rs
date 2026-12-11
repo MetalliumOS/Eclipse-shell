@@ -15,6 +15,7 @@ use eclipse_client::Connection;
 use eclipse_proto::ev;
 use eclipse_ui::scroll::Scroller;
 use eclipse_ui::theme::Look;
+use metallium_draw::CommandList;
 use metallium_gfx::Canvas;
 use metallium_programs::fs::Fs;
 use metallium_programs::*;
@@ -61,6 +62,11 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 impl Page {
+    /// Whether a text file is open (its lines are drawn into pixels, not as a list).
+    fn is_text(&self) -> bool {
+        matches!(self.file, Some((_, Body::Text { .. })))
+    }
+
     fn screen(&self) -> Screen<'_> {
         match &self.file {
             Some((path, body)) => Screen { w: self.w, h: self.h, look: &self.look, path, body },
@@ -265,9 +271,19 @@ fn main(_c: &Ctx) -> u64 {
         }
         let moving = page.scroll.tick(sysinfo::now_ms());
         if redraw || moving {
-            if let Some(px) = conn.back_buffer(&mut t, num) {
-                page.draw(px);
-                let _ = conn.commit(&mut t, num, None, false);
+            if page.is_text() {
+                // (a text file's lines are in a face with no command: this page is pixels)
+                if let Some(px) = conn.back_buffer(&mut t, num) {
+                    page.draw(px);
+                    let _ = conn.commit(&mut t, num, None, false);
+                    redraw = false;
+                }
+            } else {
+                // (a page too long for a list is not drawn again until something changes)
+                let mut list = CommandList::new();
+                if page.screen().record(&mut list, page.scroll.pixel(), page.pressed).is_ok() {
+                    let _ = conn.commit_list(&mut t, num, &list, false);
+                }
                 redraw = false;
             }
         }

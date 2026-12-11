@@ -13,6 +13,7 @@ license = "Apache-2.0 OR MIT"
 metallium-programs = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
 metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
 metallium-draw = { git = "https://github.com/MetalliumOS/Metallium-graphics", rev = "39d50c3" }
+metallium-draw-soft = { git = "https://github.com/MetalliumOS/Metallium-graphics", rev = "39d50c3" }
 eclipse-app = { path = "../../Eclipse-ui/crates/eclipse-app" }
 eclipse-client = { path = "../../Eclipse-ui/crates/eclipse-client" }
 eclipse-proto = { path = "../../Eclipse-ui/crates/eclipse-proto" }
