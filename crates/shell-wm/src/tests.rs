@@ -226,6 +226,32 @@ fn recents_lists_the_pages_and_a_card_opens_one() {
 }
 
 #[test]
+fn a_page_drawn_by_a_list_has_a_picture_in_recents() {
+    use metallium_draw::{CommandList, Rect as DR};
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    b.window(&mut s, 300, 200, GREEN, "Terminal");
+    let tr = &mut s.client(7);
+    let n = a.conn.create(tr, 300, 200, None).unwrap();
+    a.conn.set_title(tr, n, "Listed").unwrap();
+    while a.conn.next_event(tr).is_some() {}
+    let (w, h) = a.conn.size(n);
+    let mut l = CommandList::new();
+    l.fill(DR::new(0, 0, w as i32, h as i32), RED).unwrap();
+    a.conn.commit_list(tr, n, &l, false).unwrap();
+    s.render();
+    // (the list page is the newest: the first card)
+    tap(&mut s, RECENTS_X, BAR_Y);
+    s.render();
+    let cards = PagePolicy::new(W, H).recent_cards(2);
+    let (x, y) = cards[0].card.center();
+    assert_eq!(s.pixel(x, y) & 0xFF_FFFF, RED, "the card shows the list's picture");
+    let (x, y) = cards[1].card.center();
+    assert_eq!(s.pixel(x, y) & 0xFF_FFFF, GREEN, "and the card of a page with a buffer still shows its buffer");
+}
+
+#[test]
 fn a_card_cross_closes_its_page() {
     let mut s = sim();
     let mut a = Painter::connect(&mut s, 7);
