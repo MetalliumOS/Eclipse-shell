@@ -17,7 +17,9 @@ use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
 use eclipse_ui::theme::{Palette, ACCENTS};
 use eclipse_ui::widgets::{Outcome, TextField};
-use metallium_gfx::{Canvas, Rect};
+use eclipse_ui::metro::face_of;
+use metallium_draw::{CommandList, Full, Rect as GRect};
+use metallium_gfx::Rect;
 use metallium_programs::*;
 
 #[allow(dead_code)]
@@ -183,43 +185,46 @@ impl Page {
         self.fit_scroll();
     }
 
-    fn draw(&self, px: &mut [u32]) {
+    /// The page as a command list, which the program sends to the compositor to draw.
+    fn record(&self) -> Result<CommandList, Full> {
         let l = self.layout();
         let pal = self.pal();
         let accent = self.accent();
         let oy = self.scroll.pixel();
-        let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), pal.background);
+        let g = |r: Rect| GRect::new(r.x, r.y, r.w, r.h);
+        let mut d = CommandList::new();
+        d.fill(GRect::new(0, 0, self.w, self.h), pal.background)?;
         let h = eclipse_ui::metro::header(&l.m, &l.f, l.title_y + oy, self.caps(), self.title());
-        eclipse_ui::metro::draw_header(&mut c, &l.m, &l.f, &pal, &h, l.title_y + oy, self.caps(), self.title());
+        eclipse_ui::metro::record_header(&mut d, &l.m, &l.f, &pal, &h, l.title_y + oy, self.caps(), self.title())?;
         if let Some(field) = l.field {
-            let heading = |c: &mut Canvas, y: i32, s: &str| {
-                c.label(l.m.margin, y + oy, l.f.small, accent, 255, s);
-            };
-            heading(&mut c, field.y - l.f.small.line_height() - 6, "Device name");
-            self.name.draw_in(&mut c, field.translate(0, oy), l.f.body, accent, conf::DEFAULT_NAME, &pal);
+            let small = face_of(l.f.small);
+            let heading = |d: &mut CommandList, y: i32, s: &str| d.label(l.m.margin, y + oy, small, accent, 255, s);
+            heading(&mut d, field.y - l.f.small.line_height() - 6, "Device name")?;
+            self.name.record_in(&mut d, field.translate(0, oy), l.f.body, accent, conf::DEFAULT_NAME, &pal)?;
             if let Some(ok) = self.saved {
                 let s = if ok { "Saved" } else { "Could not save" };
-                c.label_right(self.w - l.m.margin, field.bottom() + 4 + oy, l.f.small, if ok { ACCENTS[1] } else { 0xE51400 }, 255, s);
+                let x = self.w - l.m.margin - l.f.small.width(s);
+                d.label(x, field.bottom() + 4 + oy, small, if ok { ACCENTS[1] } else { 0xE51400 }, 255, s)?;
             }
             if let Some(first) = l.swatches.first() {
-                heading(&mut c, first.y - l.f.small.line_height() - 6, "Accent colour");
+                heading(&mut d, first.y - l.f.small.line_height() - 6, "Accent colour")?;
             }
             for (i, s) in l.swatches.iter().enumerate() {
                 let r = s.translate(0, oy);
-                c.fill(r, ACCENTS[i]);
+                d.fill(g(r), ACCENTS[i])?;
                 if i == self.v(k::ACCENT) as usize {
                     // the chosen swatch: a frame in the text colour
                     let t = 3;
                     for b in [Rect::new(r.x, r.y, r.w, t), Rect::new(r.x, r.bottom() - t, r.w, t), Rect::new(r.x, r.y, t, r.h), Rect::new(r.right() - t, r.y, t, r.h)] {
-                        c.fill(b, pal.foreground);
+                        d.fill(g(b), pal.foreground)?;
                     }
                 }
             }
         }
         let rows = self.rows();
         let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
-        self.form(&l).draw(&mut c, &only, l.form_y + oy);
+        self.form(&l).record(&mut d, &only, l.form_y + oy, Rect::new(0, 0, self.w, self.h))?;
+        Ok(d)
     }
 
     /// Change a numeric setting: keep it, and tell the compositor (which tells everyone).
@@ -466,11 +471,11 @@ fn main(_c: &Ctx) -> u64 {
         }
         let moving = page.scroll.tick(sysinfo::now_ms());
         if redraw || moving {
-            if let Some(px) = conn.back_buffer(&mut t, num) {
-                page.draw(px);
-                let _ = conn.commit(&mut t, num, None, false);
-                redraw = false;
+            // (a page too long for a list is not drawn again until something changes)
+            if let Ok(list) = page.record() {
+                let _ = conn.commit_list(&mut t, num, &list, false);
             }
+            redraw = false;
         }
         let wait = if page.scroll.moving() {
             16
