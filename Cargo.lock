@@ -36,6 +36,8 @@ dependencies = [
 name = "eclipse-ui"
 version = "0.1.0"
 dependencies = [
+ "metallium-draw",
+ "metallium-draw-soft",
  "metallium-gfx",
  "metallium-input",
 ]
@@ -47,6 +49,18 @@ dependencies = [
  "eclipse-os",
  "metallium-driver-rt",
  "shell-wm",
+]
+
+[[package]]
+name = "metallium-draw"
+version = "0.1.0"
+
+[[package]]
+name = "metallium-draw-soft"
+version = "0.1.0"
+dependencies = [
+ "metallium-draw",
+ "metallium-gfx",
 ]
 
 [[package]]
