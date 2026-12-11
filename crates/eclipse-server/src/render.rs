@@ -2,6 +2,9 @@
 //! it. The pointer is drawn in software, last.
 use crate::{intersect, Host, Rect, Server, State, Window};
 use alloc::vec::Vec;
+use metallium_draw::NoImages;
+use metallium_draw_soft::render_at;
+use metallium_gfx::{Canvas, Rect as GRect};
 
 /// The arrow: `#` outline, `.` fill, 12 x 19, hot spot at the top left.
 const ARROW: [&str; 19] = [
@@ -121,7 +124,7 @@ impl Server {
 #[allow(clippy::too_many_arguments)]
 fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, border: u32, background: u32, alpha: u32, dy: i32) {
     if alpha < 255 || dy != 0 {
-        return draw_window_fx(host, fb, stride, clip, w, pool, alpha, dy);
+        return draw_window_fx(host, fb, stride, clip, w, pool, background, alpha, dy);
     }
     let client = w.client_rect();
     // the border: the outer rectangle less the client area, as four bands
@@ -140,6 +143,14 @@ fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: 
     }
     let area = intersect(&client, &clip);
     if area.is_empty() {
+        return;
+    }
+    if let Some((frame, _)) = &w.list {
+        // a window drawn by a command list: the background, then the list on the client area (its origin is the client's corner; the clip keeps it inside)
+        fill(fb, stride, area, background);
+        let mut canvas = Canvas::new(fb, stride, i32::MAX, stride);
+        canvas.set_clip(GRect::new(area.x, area.y, area.w, area.h));
+        render_at(&frame.list, &NoImages, &mut canvas, client.x, client.y);
         return;
     }
     let Some(buf) = w.shown else {
@@ -173,24 +184,46 @@ fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: 
 /// A window in transition: its client area `dy` pixels lower and blended over what is already on the screen with opacity `alpha` (0..=255).
 /// (No border: pages have none.)
 #[allow(clippy::too_many_arguments)]
-fn draw_window_fx(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, alpha: u32, dy: i32) {
+fn draw_window_fx(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: &Window, pool: Option<crate::ShmId>, background: u32, alpha: u32, dy: i32) {
     let client = w.client_rect();
+    if let Some((frame, _)) = &w.list {
+        // a list is drawn into a small canvas the size of the part to show, then blended in like a buffer's rows
+        let moved = Rect::new(client.x, client.y + dy, client.w, client.h);
+        let area = intersect(&moved, &clip);
+        if area.is_empty() {
+            return;
+        }
+        let mut tmp = alloc::vec![background; area.w as usize * area.h as usize];
+        let mut canvas = Canvas::new(&mut tmp, area.w, area.h, area.w);
+        render_at(&frame.list, &NoImages, &mut canvas, moved.x - area.x, moved.y - area.y);
+        for (row, y) in (area.y..area.bottom()).enumerate() {
+            let dst = (y * stride + area.x) as usize;
+            let n = area.w as usize;
+            blend_row(&mut fb[dst..dst + n], &tmp[row * n..(row + 1) * n], alpha);
+        }
+        return;
+    }
     let Some(buf) = w.shown else { return };
     let Some(px) = pool.and_then(|s| host.shm(s)) else { return };
     let (bw, bh) = (buf.w as i32, buf.h as i32);
     let base = buf.offset as usize * 1024 + w.front as usize * buf.w as usize * buf.h as usize;
     let moved = Rect::new(client.x, client.y + dy, bw.min(client.w), bh.min(client.h));
     let area = intersect(&moved, &clip);
-    let inv = 255 - alpha;
     for y in area.y..area.bottom() {
         let src = base + ((y - moved.y) * bw + (area.x - moved.x)) as usize;
         let dst = (y * stride + area.x) as usize;
         let n = area.w as usize;
         let Some(s) = px.get(src..src + n) else { continue };
-        for (d, &c) in fb[dst..dst + n].iter_mut().zip(s) {
-            let (r, g, b) = (((c >> 16) & 255) * alpha + ((*d >> 16) & 255) * inv, ((c >> 8) & 255) * alpha + ((*d >> 8) & 255) * inv, (c & 255) * alpha + (*d & 255) * inv);
-            *d = (c & 0xFF00_0000) | ((r / 255) << 16) | ((g / 255) << 8) | (b / 255);
-        }
+        blend_row(&mut fb[dst..dst + n], s, alpha);
+    }
+}
+
+/// `src` over `dst` with opacity `alpha` (0..=255), channel by channel.
+fn blend_row(dst: &mut [u32], src: &[u32], alpha: u32) {
+    let inv = 255 - alpha;
+    for (d, &c) in dst.iter_mut().zip(src) {
+        let (r, g, b) = (((c >> 16) & 255) * alpha + ((*d >> 16) & 255) * inv, ((c >> 8) & 255) * alpha + ((*d >> 8) & 255) * inv, (c & 255) * alpha + (*d & 255) * inv);
+        *d = (c & 0xFF00_0000) | ((r / 255) << 16) | ((g / 255) << 8) | (b / 255);
     }
 }
 

@@ -293,6 +293,8 @@ impl Server {
             cursor: p::cursor::ARROW,
             frame_wanted: false,
             fx: None,
+            list: None,
+            list_upload: None,
         });
         self.with_policy(host, |pol, c| pol.created(c, id));
         // a window the policy did not place gets what it asked for, centred
@@ -337,6 +339,37 @@ impl Server {
             }
             op::ACK_CONFIGURE => self.ack(host, sess, id, arg, sender),
             op::COMMIT => self.commit(host, id, arg, w[1], w[2] as u32),
+            op::LIST_BEGIN => {
+                if arg as usize > p::MAX_LIST_BYTES {
+                    return err(p::E_INVAL);
+                }
+                // (nothing is reserved for the length it claims: the bytes are kept as they come)
+                if let Some(win) = self.st.win_mut(id) {
+                    win.list_upload = Some((arg as usize, alloc::vec::Vec::new()));
+                }
+                OK
+            }
+            op::LIST_CHUNK => {
+                let page = self.st.sessions[sess].as_ref().map(|s| s.page);
+                let mut buf = [0u8; S::SCRATCH_BYTES];
+                let bytes = match page.and_then(|pg| host.shm(pg)) {
+                    Some(pg) => p::scratch_read(pg, arg as usize, &mut buf),
+                    None => return err(p::E_NOMEM),
+                };
+                let Some(win) = self.st.win_mut(id) else { return err(p::E_BADWIN) };
+                match win.list_upload.as_mut() {
+                    Some((total, got)) if got.len() + bytes.len() <= *total => {
+                        got.extend_from_slice(bytes);
+                        OK
+                    }
+                    // more than it said it would send, or no upload: the upload is dropped
+                    _ => {
+                        win.list_upload = None;
+                        err(p::E_INVAL)
+                    }
+                }
+            }
+            op::LIST_COMMIT => self.commit_list(id, arg),
             op::SET_CURSOR => {
                 if let Some(win) = self.st.win_mut(id) {
                     win.cursor = arg;
@@ -398,6 +431,8 @@ impl Server {
             _ => return err(p::E_AGAIN),
         }
         win.front = index;
+        // (a window that showed a list shows this buffer now: all of it is drawn again)
+        let was_list = win.list.take().is_some();
         let first = !win.mapped;
         win.mapped = true;
         if arg & p::COMMIT_FRAME != 0 {
@@ -414,7 +449,7 @@ impl Server {
             if first {
                 let o = self.st.win(id).map(|w| w.outer).unwrap_or_default();
                 self.st.damage.add(o);
-            } else if damage == 0 || retired.is_some() {
+            } else if damage == 0 || retired.is_some() || was_list {
                 self.st.damage.add(client);
             } else {
                 let (x, y, dw, dh) = p::split_rect(damage);
@@ -426,6 +461,48 @@ impl Server {
             self.st.frames.push(id);
         }
         self.st.write_table(host, id);
+        OK
+    }
+
+    /// `LIST_COMMIT`: the uploaded message becomes what the window shows. What is drawn again is what `Frame::diff` of the old list and the new one says, moved to the client
+    /// area; all of the client area when there was no list before, or the window has changed size since.
+    fn commit_list(&mut self, id: WinId, arg: u32) -> [u64; 3] {
+        use metallium_draw::{wire, Frame, NoImages, DEFAULT_MAX_COMMANDS, DEFAULT_MAX_DATA};
+        let Some(win) = self.st.win_mut(id) else { return err(p::E_BADWIN) };
+        let Some((total, bytes)) = win.list_upload.take() else { return err(p::E_INVAL) };
+        if bytes.len() != total {
+            return err(p::E_INVAL);
+        }
+        let Ok(list) = wire::decode(&bytes, DEFAULT_MAX_COMMANDS, DEFAULT_MAX_DATA) else { return err(p::E_INVAL) };
+        let frame = Frame::new(list, &NoImages, &metallium_draw_soft::SoftMeasure);
+        let client = win.client_rect();
+        let first = !win.mapped;
+        let outer = win.outer;
+        let rects: Option<alloc::vec::Vec<metallium_draw::Rect>> = match win.list.take() {
+            Some((old, drawn_for)) if drawn_for == client => Some(old.diff(&frame)),
+            _ => None,
+        };
+        win.list = Some((frame, client));
+        win.mapped = true;
+        if arg & p::COMMIT_FRAME != 0 {
+            win.frame_wanted = true;
+        }
+        let (visible, wanted_frame) = (win.visible(), win.frame_wanted);
+        if visible {
+            match rects {
+                _ if first => self.st.damage.add(outer),
+                None => self.st.damage.add(client),
+                Some(rects) => {
+                    for r in rects {
+                        let moved = Rect::new(client.x.saturating_add(r.x), client.y.saturating_add(r.y), r.w, r.h);
+                        self.st.damage.add(crate::intersect(&moved, &client));
+                    }
+                }
+            }
+        }
+        if wanted_frame && !self.st.frames.contains(&id) {
+            self.st.frames.push(id);
+        }
         OK
     }
 

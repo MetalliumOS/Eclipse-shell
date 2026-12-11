@@ -870,3 +870,37 @@ fn repainting_only_the_damage_gives_the_same_screen_as_repainting_everything() {
     // (about a quarter on this run: the pans move everything, a running marker or a lifted card moves little; half would mean the diff has stopped helping)
     assert!(t.painted_inc * 2 < t.painted_full, "{} against {}", t.painted_inc, t.painted_full);
 }
+
+/// A page drawn by a command list, fading in and sliding up (the transition draws the list into a small canvas and blends it): the incremental screen is the full repaint's at every
+/// frame, the page is blended part of the way and complete at the end.
+#[test]
+fn a_page_drawn_by_a_list_fades_in_and_is_the_same_incremental_or_not() {
+    use metallium_draw::{CommandList, FaceId, Rect as DR};
+    let mut t = Twin::new();
+    t.both(|s| s.server.set_animations(true));
+    t.check("before the page");
+    let Twin { inc, full, a: [pa, pb], .. } = &mut t;
+    for (sim, p) in [(inc, pa), (full, pb)] {
+        let tr = &mut sim.client(7);
+        let n = p.conn.create(tr, 300, 200, None).unwrap();
+        p.conn.set_title(tr, n, "Listed").unwrap();
+        while p.conn.next_event(tr).is_some() {}
+        let (w, h) = p.conn.size(n);
+        let (w, h) = (w as i32, h as i32);
+        let mut l = CommandList::new();
+        l.fill(DR::new(0, 0, w, h), RED).unwrap();
+        l.fill(DR::new(40, 40, 200, 100), GREEN).unwrap();
+        l.label(60, 60, FaceId::Title, 0xFFFFFF, 255, "A page from a list").unwrap();
+        p.conn.commit_list(tr, n, &l, false).unwrap();
+    }
+    let mut blended = false;
+    for _ in 0..30 {
+        t.both(|s| s.advance(16));
+        t.check("fading in");
+        let c = t.inc.pixel(W / 2, H / 2 - 150);
+        blended |= c != RED && c != 0 && (c >> 16 & 255) > 0;
+    }
+    assert!(blended, "some frame showed the page part way (neither the background nor the page)");
+    let centre = t.inc.pixel(100, 300);
+    assert_eq!(centre, RED, "the page is complete when the transition ends");
+}

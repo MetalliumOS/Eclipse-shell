@@ -7,6 +7,7 @@ name = "eclipse-client"
 version = "0.1.0"
 dependencies = [
  "eclipse-proto",
+ "metallium-draw",
 ]
 
 [[package]]
@@ -29,6 +30,8 @@ version = "0.1.0"
 dependencies = [
  "eclipse-client",
  "eclipse-proto",
+ "metallium-draw",
+ "metallium-draw-soft",
  "metallium-gfx",
 ]
 
@@ -54,12 +57,12 @@ dependencies = [
 [[package]]
 name = "metallium-draw"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-graphics?rev=7790e05#7790e051b57853dd821a717f45ee37cfc7390188"
+source = "git+https://github.com/MetalliumOS/Metallium-graphics?rev=39d50c3#39d50c309b2d9f6bd1d6062213679f2542e8d5d7"
 
 [[package]]
 name = "metallium-draw-soft"
 version = "0.1.0"
-source = "git+https://github.com/MetalliumOS/Metallium-graphics?rev=7790e05#7790e051b57853dd821a717f45ee37cfc7390188"
+source = "git+https://github.com/MetalliumOS/Metallium-graphics?rev=39d50c3#39d50c309b2d9f6bd1d6062213679f2542e8d5d7"
 dependencies = [
  "metallium-draw",
  "metallium-gfx",

@@ -170,6 +170,10 @@ pub(crate) struct Window {
     pub frame_wanted: bool,
     /// A page transition under way (see [`Fx`]).
     pub fx: Option<Fx>,
+    /// What the window shows when it is drawn by a command list instead of a buffer (`LIST_COMMIT`), and the client rectangle it was last drawn for.
+    pub list: Option<(metallium_draw::Frame, Rect)>,
+    /// A list upload under way: the message's total length and what has come.
+    pub list_upload: Option<(usize, Vec<u8>)>,
 }
 
 /// How long a page takes to slide in and to fade out (ms).

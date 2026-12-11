@@ -14,6 +14,9 @@ std = []
 eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
 # the 5x9 bitmap font (the error bar)
 metallium-gfx = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "d6a78df" }
+# windows drawn by command lists: the wire form, and the software renderer
+metallium-draw = { git = "https://github.com/MetalliumOS/Metallium-graphics", rev = "39d50c3" }
+metallium-draw-soft = { git = "https://github.com/MetalliumOS/Metallium-graphics", rev = "39d50c3" }
 eclipse-client = { path = "../../../Eclipse-ui/crates/eclipse-client", optional = true }
 
 [dev-dependencies]

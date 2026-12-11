@@ -329,3 +329,293 @@ fn many_windows_share_a_few_slots() {
     assert_eq!(sim.server.pages_used(), 0);
     assert_eq!(sim.host.live_objects(), 1);
 }
+
+// ---- windows drawn by command lists (LIST_BEGIN / LIST_CHUNK / LIST_COMMIT) ----
+
+mod lists {
+    use super::*;
+    use eclipse_client::Transport;
+    use metallium_draw::{CommandList, FaceId, Rect as DRect};
+
+    /// A client that draws with lists only: no buffers, no ACK_CONFIGURE.
+    pub struct Lister {
+        pub conn: Connection,
+        pub task: u32,
+    }
+
+    impl Lister {
+        pub fn connect(sim: &mut Sim, task: u32) -> Lister {
+            Lister { conn: Connection::connect(&mut sim.client(task)).expect("connects"), task }
+        }
+        pub fn window(&mut self, sim: &mut Sim, w: u32, h: u32) -> u8 {
+            let t = &mut sim.client(self.task);
+            let n = self.conn.create(t, w, h, None).expect("window");
+            while self.conn.next_event(t).is_some() {}
+            n
+        }
+        pub fn show(&mut self, sim: &mut Sim, n: u8, l: &CommandList) -> Result<(), i64> {
+            self.conn.commit_list(&mut sim.client(self.task), n, l, false)
+        }
+    }
+
+    pub fn rect(x: i32, y: i32, w: i32, h: i32) -> DRect {
+        DRect::new(x, y, w, h)
+    }
+
+    #[test]
+    fn a_window_drawn_by_a_list_shows_it_at_the_clients_origin_and_only_there() {
+        let mut sim = Sim::floating(800, 600);
+        sim.park_pointer();
+        let mut a = Lister::connect(&mut sim, 7);
+        let n = a.window(&mut sim, 300, 200);
+        let mut l = CommandList::new();
+        l.fill(rect(0, 0, 300, 200), RED).unwrap();
+        l.fill(rect(10, 20, 30, 40), GREEN).unwrap();
+        l.label(100, 100, FaceId::Body, 0xFFFFFF, 255, "hello").unwrap();
+        // far outside the window: the clip keeps it in
+        l.fill(rect(-5000, -5000, 20000, 20000), BLUE).unwrap();
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        let o = outer(&sim, 7, n);
+        let c = (o.x + 2, o.y + 2); // the client's corner (border 2)
+        // (the last command was the large blue fill: it covers all of the client, and nothing outside)
+        assert_eq!(sim.pixel(c.0 + 10, c.1 + 20), BLUE, "the list's own order: the big fill came last");
+        assert_eq!(sim.pixel(o.x, o.y + 50), look().active_border, "the border is the compositor's");
+        assert_eq!(sim.pixel(o.x - 1, o.y + 50), look().background, "nothing outside the window");
+        assert_eq!(sim.pixel(o.right(), o.y + 50), look().background);
+        // without the blue fill, the list's own picture
+        let mut l = CommandList::new();
+        l.fill(rect(0, 0, 300, 200), RED).unwrap();
+        l.fill(rect(10, 20, 30, 40), GREEN).unwrap();
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        assert_eq!(sim.pixel(c.0 + 10, c.1 + 20), GREEN, "(10, 20) of the list is (10, 20) of the client area");
+        assert_eq!(sim.pixel(c.0 + 9, c.1 + 20), RED);
+        assert_eq!(sim.pixel(c.0 + 299, c.1 + 199), RED);
+    }
+
+    #[test]
+    fn a_new_list_draws_again_only_what_changed() {
+        let mut sim = Sim::floating(800, 600);
+        sim.park_pointer();
+        let mut a = Lister::connect(&mut sim, 7);
+        let n = a.window(&mut sim, 300, 200);
+        let make = |x: i32| {
+            let mut l = CommandList::new();
+            l.fill(rect(0, 0, 300, 200), RED).unwrap();
+            l.fill(rect(x, 50, 20, 20), GREEN).unwrap();
+            l.label(10, 150, FaceId::Body, 0xFFFFFF, 255, "steady").unwrap();
+            l
+        };
+        a.show(&mut sim, n, &make(10)).unwrap();
+        sim.render();
+        let o = outer(&sim, 7, n);
+        a.show(&mut sim, n, &make(40)).unwrap();
+        let drawn = sim.render().to_vec();
+        let c = (o.x + 2, o.y + 2);
+        assert_eq!(sim.pixel(c.0 + 40, c.1 + 50), GREEN);
+        assert_eq!(sim.pixel(c.0 + 10, c.1 + 50), RED, "the old place is red again");
+        assert!(!drawn.is_empty());
+        for r in &drawn {
+            assert!(r.y >= c.1 + 50 && r.bottom() <= c.1 + 70 && r.x >= c.0 + 10 && r.right() <= c.0 + 60, "only the square moved: {r:?}");
+        }
+        // the same list again: nothing to draw
+        a.show(&mut sim, n, &make(40)).unwrap();
+        assert!(sim.render().is_empty(), "no change, no damage");
+    }
+
+    #[test]
+    fn bad_uploads_are_refused_and_the_window_keeps_what_it_showed() {
+        let mut sim = Sim::floating(800, 600);
+        sim.park_pointer();
+        let mut a = Lister::connect(&mut sim, 7);
+        let n = a.window(&mut sim, 300, 200);
+        let mut l = CommandList::new();
+        l.fill(rect(0, 0, 300, 200), RED).unwrap();
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        let o = outer(&sim, 7, n);
+        let at = |sim: &Sim| sim.pixel(o.x + 10, o.y + 10);
+        assert_eq!(at(&sim), RED);
+        let call = |sim: &mut Sim, w: [u64; 3]| (sim.client(7).call(w)[0] as i64);
+        // a commit with no upload; an upload longer than allowed; a chunk past the total; a commit of fewer bytes than said
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_COMMIT, n, 0), 0, 0]), p::E_INVAL);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_BEGIN, n, p::MAX_LIST_BYTES as u32 + 1), 0, 0]), p::E_INVAL);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_BEGIN, n, 4), 0, 0]), 0);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_CHUNK, n, 5), 0, 0]), p::E_INVAL, "five bytes of four");
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_COMMIT, n, 0), 0, 0]), p::E_INVAL, "the upload was dropped");
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_BEGIN, n, 10), 0, 0]), 0);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_CHUNK, n, 4), 0, 0]), 0);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_COMMIT, n, 0), 0, 0]), p::E_INVAL, "ten bytes said, four sent");
+        // the right length, but not a list (whatever the scratch area holds)
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_BEGIN, n, 4), 0, 0]), 0);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_CHUNK, n, 4), 0, 0]), 0);
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_COMMIT, n, 0), 0, 0]), p::E_INVAL, "not version 1");
+        // a window that is not there
+        assert_eq!(call(&mut sim, [p::w0(op::LIST_BEGIN, n + 3, 4), 0, 0]), p::E_BADWIN);
+        // a list that draws an image is not sent at all
+        let mut img = CommandList::new();
+        img.blit(metallium_draw::ImageId(1), 0, 0).unwrap();
+        assert_eq!(a.show(&mut sim, n, &img), Err(p::E_INVAL));
+        sim.render();
+        assert_eq!(at(&sim), RED, "still showing the last good list");
+        assert!(sim.server.error().is_none());
+    }
+
+    #[test]
+    fn a_window_goes_from_a_list_to_a_buffer_and_back() {
+        let mut sim = Sim::floating(800, 600);
+        sim.park_pointer();
+        let mut a = Painter::connect(&mut sim, 7);
+        let n = a.window(&mut sim, 200, 100, GREEN, "w");
+        sim.render();
+        let o = outer(&sim, 7, n);
+        let at = |sim: &Sim| sim.pixel(o.x + 50, o.y + 50);
+        assert_eq!(at(&sim), GREEN, "a buffer first");
+        // a list takes the window over
+        let mut l = CommandList::new();
+        l.fill(rect(0, 0, 200, 100), RED).unwrap();
+        a.conn.commit_list(&mut sim.client(7), n, &l, false).unwrap();
+        sim.render();
+        assert_eq!(at(&sim), RED, "the list replaces the buffer on screen");
+        // a buffer commit takes it back
+        {
+            let t = &mut sim.client(7);
+            let px = a.conn.back_buffer(t, n).unwrap();
+            px.fill(BLUE);
+            a.conn.commit(t, n, Some((0, 0, 10, 10)), false).unwrap();
+        }
+        sim.render();
+        assert_eq!(at(&sim), BLUE, "all of the buffer is on screen, not only the damage it named");
+    }
+
+    /// A window that grows while its list stays the same list: the part of the list the old, smaller client area clipped away shows now. (The compositor also draws the whole client
+    /// area again when the list was last drawn for a different one, whatever the policy damaged.)
+    #[test]
+    fn a_list_that_did_not_change_is_drawn_whole_when_the_window_grows() {
+        let mut sim = Sim::floating(800, 600);
+        sim.park_pointer();
+        let mut a = Lister::connect(&mut sim, 7);
+        let n = a.window(&mut sim, 200, 100);
+        let id = sim.server.windows()[0].0;
+        let mut l = CommandList::new();
+        // a fill much bigger than the window, and a label that the small window cuts off
+        l.fill(rect(0, 0, 800, 600), RED).unwrap();
+        l.fill(rect(300, 300, 100, 100), GREEN).unwrap();
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        assert_eq!(sim.pixel(10, 10), look().background, "outside the small window");
+        assert_eq!(sim.pixel(400, 300), RED, "inside it, the big fill");
+        sim.server.with_policy(&mut sim.host, |pol, c| pol.wants(c, id, want::FULLSCREEN));
+        sim.render();
+        // the client answers the configure with the very same list
+        let t = &mut sim.client(7);
+        while a.conn.next_event(t).is_some() {}
+        assert_eq!(a.conn.size(n), (800, 600));
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        assert_eq!(sim.pixel(10, 10), RED, "fullscreen: the part the small window clipped is there now");
+        assert_eq!(sim.pixel(350, 350), GREEN);
+        // and back to small: the list is drawn for the small window again
+        sim.server.with_policy(&mut sim.host, |pol, c| pol.wants(c, id, want::NOT_FULLSCREEN));
+        let t = &mut sim.client(7);
+        while a.conn.next_event(t).is_some() {}
+        a.show(&mut sim, n, &l).unwrap();
+        sim.render();
+        assert_eq!(sim.pixel(10, 10), look().background);
+    }
+
+    /// A list that changes a little between frames: a background and some shapes; each step changes one or two of the shapes, or adds or drops one.
+    struct Gen {
+        seed: u64,
+        shapes: Vec<[i32; 7]>,
+    }
+    impl Gen {
+        fn new(seed: u64) -> Gen {
+            let mut g = Gen { seed, shapes: Vec::new() };
+            for _ in 0..8 {
+                let s = g.shape();
+                g.shapes.push(s);
+            }
+            g
+        }
+        fn n(&mut self, m: u32) -> i32 {
+            self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.seed >> 33) as u32 % m) as i32
+        }
+        fn shape(&mut self) -> [i32; 7] {
+            let kind = self.n(8);
+            [kind, self.n(380) - 30, self.n(300) - 30, 5 + self.n(90), 5 + self.n(70), self.n(0x100_0000), self.n(256)]
+        }
+        fn step(&mut self) {
+            for _ in 0..1 + self.n(2) {
+                let i = self.n(self.shapes.len() as u32) as usize;
+                match self.n(6) {
+                    0 if self.shapes.len() < 14 => {
+                        let s = self.shape();
+                        self.shapes.insert(i, s);
+                    }
+                    1 if self.shapes.len() > 3 => {
+                        self.shapes.remove(i);
+                    }
+                    _ => self.shapes[i] = self.shape(),
+                }
+            }
+        }
+        fn list(&self, w: i32, h: i32) -> CommandList {
+            let mut l = CommandList::new();
+            l.fill(rect(0, 0, w, h), 0x202020).unwrap();
+            for &[kind, x, y, sw, sh, color, a] in &self.shapes {
+                let color = color as u32;
+                match kind {
+                    0 => l.fill(rect(x, y, sw, sh), color),
+                    1 => l.fill_blend(rect(x, y, sw, sh), color, a as u32),
+                    2 => l.fill_round(rect(x, y, sw, sh), a % 20, color, 255),
+                    3 => l.label(x, y, FaceId::Body, color, 255, "Settings"),
+                    4 => l.line((x * 16, y * 16), ((x + sw) * 16, (y + sh) * 16), 3 * 16, color, 255),
+                    5 => l.disc((x * 16, y * 16), sw * 8, color, 200),
+                    6 => l.gradient_v(rect(x, y, sw, sh), color, !color & 0xFFFFFF),
+                    _ => {
+                        // a clip around a bigger fill: the clip is what keeps it small
+                        l.push_clip(rect(x, y, sw, sh)).unwrap();
+                        let r = l.fill(rect(x - 10, y - 10, sw + 40, sh + 40), color);
+                        l.pop_clip().unwrap();
+                        r
+                    }
+                }
+                .unwrap();
+            }
+            l
+        }
+    }
+
+    /// Two compositors get the same lists: one draws only the damage, the other everything each time. The screens are the same at every step.
+    #[test]
+    fn drawing_only_the_damage_of_lists_gives_the_screen_of_drawing_everything() {
+        let (w, h) = (320u32, 240u32);
+        let mut inc = Sim::floating(800, 600);
+        let mut full = Sim::floating(800, 600);
+        inc.park_pointer();
+        full.park_pointer();
+        let (mut a, mut b) = (Lister::connect(&mut inc, 7), Lister::connect(&mut full, 7));
+        let (n, m) = (a.window(&mut inc, w, h), b.window(&mut full, w, h));
+        let (mut ga, mut gb) = (Gen::new(5), Gen::new(5));
+        let (mut drawn, mut whole) = (0i64, 0i64);
+        for step in 0..600 {
+            ga.step();
+            gb.step();
+            a.show(&mut inc, n, &ga.list(w as i32, h as i32)).unwrap();
+            b.show(&mut full, m, &gb.list(w as i32, h as i32)).unwrap();
+            drawn += inc.render().iter().map(|r| (r.w * r.h) as i64).sum::<i64>();
+            whole += (w * h) as i64;
+            full.server.damage_all();
+            full.render();
+            for y in 0..600 {
+                for x in 0..800 {
+                    assert_eq!(inc.pixel(x, y), full.pixel(x, y), "step {step}: ({x},{y}) differs");
+                }
+            }
+        }
+        assert!(drawn * 3 < whole, "drawn {drawn} of {whole}: the diff should save most of the work here");
+    }
+}
