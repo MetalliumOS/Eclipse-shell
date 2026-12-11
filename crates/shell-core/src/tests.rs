@@ -222,3 +222,41 @@ fn the_text_size_changes_the_tile_names_and_the_list() {
         assert!(s.row_h() > row, "{w}x{h}: list rows grow with the text");
     }
 }
+
+/// The start screen and the program list in several states, hashed: taken from the code that drew straight on the canvas, before it was recorded into a command
+/// list.
+#[test]
+fn drawing_the_start_screen_is_pixel_for_pixel_what_it_was() {
+    let mut all = Vec::new();
+    for &(w, h) in SCREENS {
+        for dark in [true, false] {
+            let mut s = Shell::new(w, h);
+            s.set_look(if dark { theme::Palette::DARK } else { theme::Palette::LIGHT }, 0);
+            let mut shots = Vec::new();
+            let mut snap = |s: &Shell, shots: &mut Vec<Vec<u32>>| {
+                let mut px = alloc::vec![0x505050u32; (w * h) as usize];
+                s.draw(&mut Canvas::new(&mut px, w, h, w));
+                shots.push(px);
+            };
+            snap(&s, &mut shots);
+            s.set_running(0, true);
+            s.set_running(2, true);
+            s.toast("Opening Settings".into(), 0);
+            snap(&s, &mut shots);
+            // half way to the program list
+            s.pointer(&pointer(w * 3 / 4, h / 2, Phase::Down, 1000), 1000);
+            for k in 1..=5 {
+                s.pointer(&pointer(w * 3 / 4 - k * w / 14, h / 2, Phase::Move, 1000 + k as u32 * 10), 1000 + k as u32 * 10);
+            }
+            snap(&s, &mut shots);
+            s.pointer(&pointer(w / 4, h / 2, Phase::Up, 1100), 1100);
+            settle(&mut s, 1100);
+            snap(&s, &mut shots);
+            for px in shots {
+                all.extend(px);
+            }
+        }
+    }
+    assert!(all.iter().any(|&p| p != 0x505050));
+    assert_eq!(all.iter().fold(0xcbf29ce484222325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100000001b3)), 1983538053640042728);
+}

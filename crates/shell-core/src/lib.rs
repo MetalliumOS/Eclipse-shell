@@ -19,6 +19,10 @@ use eclipse_ui::metro;
 use eclipse_ui::scroll::Scroller;
 use eclipse_ui::theme::{Palette, ACCENTS, ON_ACCENT};
 use eclipse_ui::tile::{self, Cell, TileSize};
+use eclipse_ui::metro::face_of;
+use metallium_draw::{CommandList, Full, NoImages};
+use metallium_draw_soft::render;
+use metallium_gfx::typeface::Face;
 use metallium_gfx::{Canvas, Rect};
 use metallium_input::{Fx, Gesture, Phase, Pointer, Recognizer};
 
@@ -325,11 +329,18 @@ impl Shell {
     }
 
     pub fn draw(&self, c: &mut Canvas) {
+        let mut l = CommandList::new();
+        let _ = self.record(&mut l, c.bounds());
+        render(&l, &NoImages, c);
+    }
+
+    /// Records the shell's screen, `bounds` big, into a command list (see `metallium-draw`).
+    pub fn record(&self, l: &mut CommandList, bounds: Rect) -> Result<(), Full> {
         let m = &self.m;
         let f = self.fonts();
         let pal = self.pal;
         let accent = ACCENTS[self.accent_index];
-        c.fill(c.bounds(), pal.background);
+        l.fill(d(bounds), pal.background)?;
         let ox = self.pan.pixel();
         // the start screen: the tiles, then the button to the program list
         for (i, app) in APPS.iter().enumerate() {
@@ -337,23 +348,23 @@ impl Shell {
             if r.right() < 0 || r.x > m.w || r.bottom() < 0 || r.y > m.h {
                 continue;
             }
-            c.fill(r, ACCENTS[app.accent % ACCENTS.len()]);
+            l.fill(d(r), ACCENTS[app.accent % ACCENTS.len()])?;
             let face = if app.tile == TileSize::Small { f.small } else { f.body };
-            c.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face, ON_ACCENT, 255, app.name);
+            l.label(r.x + m.gutter + 4, r.bottom() - face.line_height() - m.gutter, face_of(face), ON_ACCENT, 255, app.name)?;
             if self.running[i] {
                 // a page is open: a small bar in the top right corner
-                c.fill(Rect::new(r.right() - m.gutter - 14, r.y + m.gutter + 2, 14, 3), ON_ACCENT);
+                l.fill(d(Rect::new(r.right() - m.gutter - 14, r.y + m.gutter + 2, 14, 3)), ON_ACCENT)?;
             }
         }
         let a = self.arrow(ox);
         if a.right() > 0 && a.x < m.w {
-            draw_arrow(c, a, pal.foreground, pal.background);
+            record_arrow(l, a, pal.foreground, pal.background)?;
         }
         // the program list: a page to the right
         let lx = m.w + ox;
         if lx < m.w {
             let t = metro::lower(Self::LIST_TITLE);
-            c.label(lx + m.margin - 2, self.top() + self.list.pixel(), metro::title_face(&t, m.w - 2 * m.margin), pal.foreground, 255, &t);
+            l.label(lx + m.margin - 2, self.top() + self.list.pixel(), face_of(metro::title_face(&t, m.w - 2 * m.margin)), pal.foreground, 255, &t)?;
             let icon = (self.row_h() - 16).min(56);
             for (k, &i) in self.order.iter().enumerate() {
                 let r = self.row_rect(k, ox);
@@ -362,14 +373,14 @@ impl Shell {
                 }
                 let app = &APPS[i];
                 let sq = Rect::new(r.x, r.y + (r.h - icon) / 2, icon, icon);
-                c.fill(sq, ACCENTS[app.accent % ACCENTS.len()]);
+                l.fill(d(sq), ACCENTS[app.accent % ACCENTS.len()])?;
                 let initial: String = app.name.chars().take(1).collect();
-                c.label_centered(sq, f.small, ON_ACCENT, 255, &initial);
+                centered(l, sq, f.small, ON_ACCENT, &initial)?;
                 let tx = sq.right() + m.margin / 2 + 4;
-                eclipse_ui::fonts::text_at(c, tx, r.y + r.h / 2, f.body, pal.foreground, app.name);
+                eclipse_ui::fonts::record_text_at(l, tx, r.y + r.h / 2, f.body, pal.foreground, app.name)?;
                 if app.program.is_none() {
                     let w = f.body.width(app.name);
-                    eclipse_ui::fonts::text_at(c, tx + w + 12, r.y + r.h / 2 + 2, f.small, pal.subtle, "coming soon");
+                    eclipse_ui::fonts::record_text_at(l, tx + w + 12, r.y + r.h / 2 + 2, f.small, pal.subtle, "coming soon")?;
                 }
             }
         }
@@ -377,10 +388,11 @@ impl Shell {
         if let Some((text, _)) = &self.toast {
             let h = f.body.line_height() + 2 * m.gutter + 8;
             let r = Rect::new(0, m.h - h, m.w, h);
-            c.fill(r, pal.panel);
-            c.fill(Rect::new(0, r.y, 4, h), accent);
-            eclipse_ui::fonts::text_at(c, m.margin, r.y + h / 2, f.body, pal.foreground, text);
+            l.fill(d(r), pal.panel)?;
+            l.fill(d(Rect::new(0, r.y, 4, h)), accent)?;
+            eclipse_ui::fonts::record_text_at(l, m.margin, r.y + h / 2, f.body, pal.foreground, text)?;
         }
+        Ok(())
     }
 
     pub fn grid_rows(&self) -> i32 {
@@ -394,13 +406,23 @@ fn pt(x: i32, y: i32) -> (i32, i32) {
 }
 
 /// The "all programs" button: a ring with an arrow pointing right.
-fn draw_arrow(c: &mut Canvas, r: Rect, ink: u32, bg: u32) {
+fn record_arrow(l: &mut CommandList, r: Rect, ink: u32, bg: u32) -> Result<(), Full> {
     let (cx, cy, rr) = (r.x + r.w / 2, r.y + r.h / 2, r.w / 2);
-    c.fill_disc(pt(cx, cy), rr * 16, ink, 255);
-    c.fill_disc(pt(cx, cy), (rr - 3) * 16, bg, 255);
+    l.disc(pt(cx, cy), rr * 16, ink, 255)?;
+    l.disc(pt(cx, cy), (rr - 3) * 16, bg, 255)?;
     let a = rr / 2;
-    c.line(pt(cx - a, cy), pt(cx + a - 2, cy), 3 * 16, ink, 255);
-    c.fill_poly(&[pt(cx + a - 8, cy - 7), pt(cx + a + 2, cy), pt(cx + a - 8, cy + 7)], ink, 255);
+    l.line(pt(cx - a, cy), pt(cx + a - 2, cy), 3 * 16, ink, 255)?;
+    l.poly(&[pt(cx + a - 8, cy - 7), pt(cx + a + 2, cy), pt(cx + a - 8, cy + 7)], ink, 255)
+}
+
+/// A rectangle for the command list.
+fn d(r: Rect) -> metallium_draw::Rect {
+    metallium_draw::Rect::new(r.x, r.y, r.w, r.h)
+}
+
+/// `s` in `face` centred in `r` (as `Canvas::label_centered` does).
+fn centered(l: &mut CommandList, r: Rect, face: &Face, color: u32, s: &str) -> Result<(), Full> {
+    l.label(r.x + (r.w - face.width(s)) / 2, r.y + (r.h - face.line_height()) / 2, face_of(face), color, 255, s)
 }
 
 /// A pointer event for the recogniser from the boot crate's decoded input.

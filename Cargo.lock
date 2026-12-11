@@ -96,6 +96,8 @@ name = "shell-core"
 version = "0.1.0"
 dependencies = [
  "eclipse-ui",
+ "metallium-draw",
+ "metallium-draw-soft",
  "metallium-gfx",
  "metallium-input",
 ]
