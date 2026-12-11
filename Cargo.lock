@@ -16,6 +16,7 @@ dependencies = [
  "eclipse-proto",
  "eclipse-server",
  "metallium-driver-rt",
+ "metallium-swapchain",
 ]
 
 [[package]]
@@ -62,6 +63,10 @@ source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc610
 name = "metallium-input"
 version = "0.1.0"
 source = "git+https://github.com/MetalliumOS/Metallium-kernel?rev=7fc6105#7fc61055d2ba6f772223d726ea4ff440349b2067"
+
+[[package]]
+name = "metallium-swapchain"
+version = "0.1.0"
 
 [[package]]
 name = "shell-core"

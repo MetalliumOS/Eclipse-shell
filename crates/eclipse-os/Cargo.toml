@@ -8,6 +8,8 @@ description = "The shell on Metallium-OS system calls: the compositor's Host, th
 [dependencies]
 eclipse-proto = { path = "../../../Eclipse-ui/crates/eclipse-proto" }
 eclipse-server = { path = "../eclipse-server" }
+# the double-buffer bookkeeping of the compositor (next to this repository, like Eclipse-ui)
+metallium-swapchain = { path = "../../../Metallium-graphics/crates/metallium-swapchain" }
 # the OS Makefile points this at its own copy when it builds a desktop
 metallium-driver-rt = { git = "https://github.com/MetalliumOS/Metallium-kernel", rev = "7fc6105" }
 

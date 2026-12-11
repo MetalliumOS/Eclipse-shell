@@ -9,10 +9,10 @@
 #![no_std]
 extern crate alloc;
 
-mod flip;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use metallium_swapchain::{copy_rect, Rect as SwRect, Swapchain};
 use eclipse_server::{Host, Input, Limits, Policy, Program, Rect, Server, ShmId, Task};
 use metallium_driver_rt::proto::gpu::{GPU_FLUSH2, GPU_INFO};
 use metallium_driver_rt::proto::input::{ev, INPUT_POLL, INPUT_WAIT};
@@ -262,16 +262,10 @@ pub struct Config {
     pub sessions: u64,
 }
 
-/// The second buffer of tty 0 and the state of flipping between it and `Os::fb`.
+/// The second buffer of tty 0 and the state of flipping between it and `Os::fb` (the bookkeeping is `metallium-swapchain`'s).
 struct Two {
     fb2: &'static mut [u32],
-    /// 0: `fb` is on the screen and `fb2` is drawn in; 1: the other way round.
-    front: usize,
-    /// The display driver's generation (0 until it has said): a flip names it, and a driver that was restarted refuses the flip and says its new one.
-    generation: u64,
-    /// The host has the whole picture in both buffers, and `last` is what the previous frame changed (which the buffer now drawn in lacks).
-    synced: bool,
-    last: Vec<Rect>,
+    chain: Swapchain,
 }
 
 /// The compositor on the machine, one step at a time.
@@ -330,7 +324,7 @@ impl Os {
             // SAFETY: as for `fb`: the second buffer is the same size, mapped writable for the life of this task, and only this slice of it is ever made.
             let fb2: &'static mut [u32] = unsafe { words(va(cfg.fb_handle + BACK_HANDLE_OFFSET), (w * h) as usize) };
             metallium_driver_rt::println!("[eclipse] two scanout buffers: frames are drawn while the last one is copied");
-            Some(Two { fb2, front: 0, generation: 0, synced: false, last: Vec::new() })
+            Some(Two { fb2, chain: Swapchain::new(w, h, 0) })
         } else {
             None
         };
@@ -408,39 +402,40 @@ impl Os {
     /// request, so this task goes on while the host copies; nothing is waited for, because the driver does one request at a time and so is done with the frame before when it takes the next.
     fn flip_frame(&mut self) {
         let (w, h) = self.server.screen();
+        let to_sw = |r: &Rect| SwRect::new(r.x, r.y, r.w, r.h);
         for attempt in 0..2 {
             let Some(two) = self.two.as_mut() else { return };
-            let back_index = 1 - two.front;
-            if !two.synced {
+            let (draw, from, everything) = {
+                let f = two.chain.begin();
+                (f.draw, f.from, f.everything)
+            };
+            if everything {
                 self.server.damage_all(); // (the whole picture is drawn: nothing in the buffer is trusted, and nothing needs copying)
             }
-            let (front_fb, back_fb): (&[u32], &mut [u32]) = if two.front == 0 { (&*self.fb, &mut *two.fb2) } else { (&*two.fb2, &mut *self.fb) };
-            if two.synced {
-                for r in &two.last {
-                    flip::copy_rect(front_fb, back_fb, self.w, w, h, *r);
-                }
+            let (front_fb, back_fb): (&[u32], &mut [u32]) = if from == 0 { (&*self.fb, &mut *two.fb2) } else { (&*two.fb2, &mut *self.fb) };
+            for r in two.chain.begin().catch_up {
+                copy_rect(front_fb, back_fb, self.w, w, h, *r);
             }
             let rects = self.server.render(&mut self.host, back_fb, self.w);
-            let send = if two.synced { flip::to_send(&two.last, &rects) } else { alloc::vec![Rect::new(0, 0, w, h)] };
-            let word = |r: &Rect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
-            let which = if back_index == 0 { 0 } else { BACK_BUFFER };
+            let changed: Vec<SwRect> = rects.iter().map(to_sw).collect();
+            let send = two.chain.send_list(&changed);
+            let word = |r: &SwRect| (r.x as u64 & 0xFFFF) | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
+            let which = if draw == 0 { 0 } else { BACK_BUFFER };
             let flag = if self.fence != 0 { PRESENT_ASYNC } else { 0 };
             let (st, r) = call(
                 self.cfg.gpu,
-                [GPU_FLIP | which << BUFFER_SHIFT | flag | two.generation << 32, send.first().map_or(0, word), send.get(1).map_or(0, word)],
+                [GPU_FLIP | which << BUFFER_SHIFT | flag | two.chain.generation() << 32, send.first().map_or(0, word), send.get(1).map_or(0, word)],
             );
             if st == 0 && r[0] == 0 {
-                two.front = back_index;
-                two.synced = true;
-                two.last = rects;
+                two.chain.presented();
                 return;
             }
             if st == 0 && r[0] == 4 && attempt == 0 {
-                // the driver is another run of the driver (or had never been asked): its copy of the picture is gone. Draw the whole thing again, into the same buffer, with its number.
-                two.generation = r[1];
-                two.synced = false;
+                // the driver is another run of the driver (or had never been asked): its copy of the picture is gone. Draw the whole thing again, into the same buffer
+                two.chain.wrong_generation(r[1]);
                 continue;
             }
+            two.chain.refused();
             // refused (a driver without this call, or a task that may not flip): back to presenting buffer 0 as before, and draw it all again
             metallium_driver_rt::println!("[eclipse] the display driver does not flip ({st} {}): one scanout buffer from now on", r[0]);
             self.two = None;
