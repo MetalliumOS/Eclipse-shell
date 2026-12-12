@@ -23,6 +23,9 @@ pub struct SimHost {
     pub program_ids: BTreeMap<Program, String>,
     pub attentions: u32,
     pub wakes: u32,
+    /// The user's passphrase as the pretend session service knows it, and the `change_passphrase` calls (current, new).
+    pub passphrase: Vec<u8>,
+    pub passphrase_calls: Vec<(Vec<u8>, Vec<u8>)>,
     /// `POWER` calls (0 off, 1 restart).
     pub power_calls: Vec<u32>,
     /// `logout` and `switch_user` calls, and whether the host lets them work.
@@ -99,6 +102,15 @@ impl Host for SimHost {
     fn power(&mut self, what: u32) -> i64 {
         self.power_calls.push(what);
         0
+    }
+    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> i64 {
+        self.passphrase_calls.push((old.to_vec(), new.to_vec()));
+        if old == self.passphrase.as_slice() {
+            self.passphrase = new.to_vec();
+            0
+        } else {
+            eclipse_proto::E_AUTH
+        }
     }
     fn logout(&mut self) -> bool {
         self.logouts += 1;

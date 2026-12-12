@@ -115,11 +115,13 @@ pub struct OsHost {
     pub logout_asked: bool,
     /// A send capability to the program manager's control endpoint (0: none), for [`Host::is_program`].
     pub control: u64,
+    /// The session service's endpoint (0: none), for [`Host::change_passphrase`].
+    pub sessions: u64,
 }
 
 impl OsHost {
     pub fn new(power: Option<u64>, control: u64, input: u64) -> OsHost {
-        OsHost { objects: Vec::new(), power, control, input, logout_asked: false }
+        OsHost { objects: Vec::new(), power, control, input, logout_asked: false, sessions: 0 }
     }
 }
 
@@ -237,6 +239,43 @@ impl Host for OsHost {
         st == 0 && r[0] == 0
     }
 
+    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> i64 {
+        use eclipse_proto::{E_AUTH, E_INVAL, E_PERM};
+        // the session service (`CHANGE`, docs/MULTIUSER-PLAN.md in Metallium-kernel): BEGIN, then the secret (the current passphrase's length, it, the new one) in 16-byte chunks;
+        // it finds the session this task logged in by the sender, and checks the current passphrase against the user's key slot before it sets the new one
+        if self.sessions == 0 || old.is_empty() || new.is_empty() || 1 + old.len() + new.len() > 128 {
+            return E_PERM;
+        }
+        let mut secret = [0u8; 128];
+        secret[0] = old.len() as u8;
+        secret[1..1 + old.len()].copy_from_slice(old);
+        secret[1 + old.len()..1 + old.len() + new.len()].copy_from_slice(new);
+        let total = 1 + old.len() + new.len();
+        let (st, r) = call(self.sessions, [1 | 5 << 8, 0, 0]);
+        let mut reply = if st == 0 && r[0] == 0 { Some(r[0]) } else { None };
+        let mut off = 0;
+        while reply.is_some() && off < total {
+            let mut chunk = [0u8; 16];
+            let n = (total - off).min(16);
+            chunk[..n].copy_from_slice(&secret[off..off + n]);
+            let w = [2 | (total as u64) << 8 | (off as u64) << 24, u64::from_le_bytes(chunk[..8].try_into().unwrap()), u64::from_le_bytes(chunk[8..].try_into().unwrap())];
+            let (st, r) = call(self.sessions, w);
+            chunk.fill(0);
+            reply = if st != 0 { None } else if r[0] == 4 && off + n < total { Some(4) } else { Some(r[0]) };
+            if reply != Some(4) {
+                break;
+            }
+            off += n;
+        }
+        secret.fill(0);
+        match reply {
+            Some(0) => 0,
+            Some(7) => E_AUTH,
+            Some(1) => E_INVAL,
+            _ => E_PERM,
+        }
+    }
+
     fn power(&mut self, what: u32) -> i64 {
         // POWER(admin, op): does not return when it works
         match self.power {
@@ -342,7 +381,7 @@ impl Os {
         let proto = Proto { flush2: GPU_FLUSH2, flip: GPU_FLIP, async_flag: PRESENT_ASYNC, buffer_shift: BUFFER_SHIFT as u32, back_buffer: BACK_BUFFER };
         let desc = BufferDesc::new(w, h, w, Format::Xrgb8888).expect("the screen's size is a buffer's");
         let presenter = Presenter::new(GpuLink { gpu: cfg.gpu }, proto, desc, fence, fb2.is_some());
-        Os { server, host: OsHost::new(cfg.power, cfg.control, cfg.input), cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, presenter, fb2 }
+        Os { server, host: OsHost { sessions: cfg.sessions, ..OsHost::new(cfg.power, cfg.control, cfg.input) }, cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, presenter, fb2 }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.

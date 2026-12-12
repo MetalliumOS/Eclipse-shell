@@ -947,3 +947,27 @@ fn only_the_settings_program_may_switch_off_or_restart_the_machine() {
     b.conn.power(&mut s.client(8), p::power::OFF).unwrap();
     assert_eq!(s.host.power_calls, [1, 0]);
 }
+
+#[test]
+fn only_the_settings_program_changes_a_passphrase_and_only_with_the_current_one() {
+    use eclipse_proto as p;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = (a.pump(&mut s, RED), b.pump(&mut s, RED));
+    s.host.program_ids.insert(8, String::from("settings"));
+    s.host.passphrase = b"current one".to_vec();
+    assert_eq!(a.conn.change_passphrase(&mut s.client(7), "current one", "new one"), Err(p::E_PERM), "another program");
+    assert!(s.host.passphrase_calls.is_empty(), "the session service was not asked");
+    assert_eq!(b.conn.change_passphrase(&mut s.client(8), "wrong", "new one"), Err(p::E_AUTH), "a wrong current passphrase");
+    assert_eq!(s.host.passphrase, b"current one", "and nothing changed");
+    assert_eq!(b.conn.change_passphrase(&mut s.client(8), "", "new one"), Err(p::E_INVAL));
+    assert_eq!(b.conn.change_passphrase(&mut s.client(8), "current one", &"x".repeat(p::PASSPHRASE_MAX + 1)), Err(p::E_INVAL));
+    b.conn.change_passphrase(&mut s.client(8), "current one", "new one").unwrap();
+    assert_eq!(s.host.passphrase, b"new one");
+    assert_eq!(s.host.passphrase_calls.last().unwrap(), &(b"current one".to_vec(), b"new one".to_vec()), "the two come through as they were sent");
+    // the scratch area that carried them is clear again
+    let mut client = s.client(8);
+    let page = eclipse_client::Transport::shm(&mut client, b.conn.session_object()).unwrap();
+    assert!(page[p::session::W_SCRATCH..p::session::W_SCRATCH + 64].iter().all(|&w| w == 0), "the client cleared the scratch area");
+}

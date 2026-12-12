@@ -15,7 +15,7 @@ use eclipse_ui::fonts::Fonts;
 use eclipse_ui::form::{Form, Hit, Row};
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Scroller;
-use eclipse_ui::theme::{Palette, ACCENTS};
+use eclipse_ui::theme::{Palette, ACCENTS, ON_ACCENT};
 use eclipse_ui::widgets::{Outcome, TextField};
 use eclipse_ui::metro::face_of;
 use metallium_draw::{CommandList, Full, Rect as GRect};
@@ -47,6 +47,8 @@ enum View {
     Section(Section),
     /// A program's page, from the list of programs (an index into `Facts::programs`).
     Program(usize),
+    /// Security & accounts > Change passphrase.
+    Passphrase,
 }
 
 impl View {
@@ -56,9 +58,24 @@ impl View {
             View::Index => None,
             View::Section(_) => Some(View::Index),
             View::Program(_) => Some(View::Section(Section::Programs)),
+            View::Passphrase => Some(View::Section(Section::Security)),
         }
     }
 }
+
+/// What the passphrase page last said about the change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassResult {
+    Changed,
+    Wrong,
+    Mismatch,
+    Empty,
+    Refused,
+    Failed,
+}
+
+/// The longest passphrase, in characters (the protocol limits it in bytes).
+const PASS_CHARS: usize = 64;
 
 struct Page {
     w: i32,
@@ -71,6 +88,10 @@ struct Page {
     /// The name as last saved and announced: the field is saved when it loses the keyboard if it differs.
     name_saved: String,
     saved: Option<bool>,
+    /// The passphrase page: current, new and new again; which has the keyboard; what the last try said.
+    pass: [TextField; 3],
+    pass_focus: Option<usize>,
+    pass_result: Option<PassResult>,
     facts: Facts,
     /// The minute the facts were made in (the clock is redrawn when it changes).
     facts_minute: u64,
@@ -96,6 +117,9 @@ struct Layout {
     /// Personalise only: the name field and the accent swatches.
     field: Option<Rect>,
     swatches: Vec<Rect>,
+    /// The passphrase page: its three fields and its button.
+    pass_fields: Vec<Rect>,
+    pass_button: Option<Rect>,
     /// Where the form starts.
     form_y: i32,
     content: i32,
@@ -128,6 +152,7 @@ impl Page {
         match self.view {
             View::Index => sections::index(),
             View::Section(s) => sections::rows(s, &|key| self.v(key), &self.facts),
+            View::Passphrase => Vec::new(),
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(Vec::new, sections::program_rows),
         }
     }
@@ -156,7 +181,20 @@ impl Page {
             }
             y += (ACCENTS.len() as i32 + per_row - 1) / per_row * (size + m.gutter) - m.gutter + m.margin / 2;
         }
-        let mut l = Layout { m, f, crumb, title_y, field, swatches, form_y: y, content: 0 };
+        let mut pass_fields = Vec::new();
+        let mut pass_button = None;
+        if self.view == View::Passphrase {
+            let field_h = (f.body.line_height() * 2).max(56);
+            for _ in 0..3 {
+                y += f.small.line_height() + 6; // the heading over the field
+                pass_fields.push(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
+                y += field_h + 10;
+            }
+            y += m.margin / 2;
+            pass_button = Some(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
+            y += field_h + 12 + f.small.line_height() * 2; // (room for what it says)
+        }
+        let mut l = Layout { m, f, crumb, title_y, field, swatches, pass_fields, pass_button, form_y: y, content: 0 };
         let rows = self.rows();
         let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
         l.content = y + self.form(&l).total(&only) + m.margin;
@@ -169,6 +207,7 @@ impl Page {
             View::Index => None,
             View::Section(_) => Some("Settings"),
             View::Program(_) => Some("Programs"),
+            View::Passphrase => Some("Security"),
         }
     }
 
@@ -177,6 +216,7 @@ impl Page {
             View::Index => String::from("Settings"),
             View::Section(s) => String::from(s.title()),
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(|| String::from("Program"), |p| p.name.clone()),
+            View::Passphrase => String::from("Passphrase"),
         }
     }
 
@@ -205,9 +245,70 @@ impl Page {
         self.view = v;
         self.facts.armed = None;
         self.facts.power_refused = false;
+        self.forget_passphrases();
         self.refresh_facts();
         self.scroll = Scroller::new(0, self.h, 0);
         self.fit_scroll();
+    }
+
+    /// Forget what was typed on the passphrase page.
+    fn forget_passphrases(&mut self) {
+        for f in self.pass.iter_mut() {
+            f.clear();
+            f.focused = false;
+        }
+        self.pass_focus = None;
+        self.pass_result = None;
+    }
+
+    /// A tap on the passphrase page: a field takes the keyboard, the button tries the change, the line over the title goes back. Returns whether the keyboard should be up.
+    fn tap_passphrase(&mut self, conn: &mut Connection, t: &mut OsTransport, l: &Layout, x: i32, y: i32) -> bool {
+        for (i, r) in l.pass_fields.iter().enumerate() {
+            if r.contains(x, y) {
+                for (j, f) in self.pass.iter_mut().enumerate() {
+                    f.focused = j == i;
+                }
+                self.pass_focus = Some(i);
+                self.pass[i].tap(l.f.body, x - r.x - r.h / 4);
+                return true;
+            }
+        }
+        self.pass_focus = None;
+        self.pass.iter_mut().for_each(|f| f.focused = false);
+        if l.crumb.is_some_and(|r| r.inflate(8).contains(x, y)) {
+            if let Some(parent) = self.view.parent() {
+                self.open(parent);
+            }
+        } else if l.pass_button.is_some_and(|b| b.contains(x, y)) {
+            self.change_passphrase(conn, t);
+        }
+        false
+    }
+
+    /// Ask the session service (through the compositor) to change the passphrase. What was typed is forgotten as soon as it has been sent.
+    fn change_passphrase(&mut self, conn: &mut Connection, t: &mut OsTransport) {
+        let (cur, new, again) = (self.pass[0].text(), self.pass[1].text(), self.pass[2].text());
+        if cur.is_empty() || new.is_empty() {
+            self.pass_result = Some(PassResult::Empty);
+            return;
+        }
+        if new != again {
+            self.pass_result = Some(PassResult::Mismatch);
+            return;
+        }
+        let r = conn.change_passphrase(t, cur, new);
+        self.pass_result = Some(match r {
+            Ok(()) => PassResult::Changed,
+            Err(eclipse_proto::E_AUTH) => PassResult::Wrong,
+            Err(eclipse_proto::E_PERM) => PassResult::Refused,
+            Err(_) => PassResult::Failed,
+        });
+        // (whatever the answer, the current passphrase is gone; after a success the new one is too)
+        self.pass[0].clear();
+        if r.is_ok() {
+            self.pass[1].clear();
+            self.pass[2].clear();
+        }
     }
 
     /// The page as a command list, which the program sends to the compositor to draw.
@@ -243,6 +344,30 @@ impl Page {
                     for b in [Rect::new(r.x, r.y, r.w, t), Rect::new(r.x, r.bottom() - t, r.w, t), Rect::new(r.x, r.y, t, r.h), Rect::new(r.right() - t, r.y, t, r.h)] {
                         d.fill(g(b), pal.foreground)?;
                     }
+                }
+            }
+        }
+        if self.view == View::Passphrase {
+            let small = face_of(l.f.small);
+            for (i, (r, head)) in l.pass_fields.iter().zip(["Current passphrase", "New passphrase", "New passphrase again"]).enumerate() {
+                d.label(l.m.margin, r.y - l.f.small.line_height() - 6 + oy, small, accent, 255, head)?;
+                self.pass[i].record_in(&mut d, r.translate(0, oy), l.f.body, accent, "", &pal)?;
+            }
+            if let Some(b) = l.pass_button {
+                let b = b.translate(0, oy);
+                d.fill(g(b), accent)?;
+                let w = l.f.body.width("Change passphrase");
+                d.label(b.x + (b.w - w) / 2, b.y + (b.h - l.f.body.line_height()) / 2, face_of(l.f.body), ON_ACCENT, 255, "Change passphrase")?;
+                if let Some(res) = self.pass_result {
+                    let (text, colour) = match res {
+                        PassResult::Changed => ("Passphrase changed.", ACCENTS[1]),
+                        PassResult::Wrong => ("The current passphrase is wrong.", 0xE51400),
+                        PassResult::Mismatch => ("The two new passphrases are not the same.", 0xE51400),
+                        PassResult::Empty => ("Type the current and the new passphrase.", 0xE51400),
+                        PassResult::Refused => ("Not allowed here.", 0xE51400),
+                        PassResult::Failed => ("Could not change it (at most 64 bytes).", 0xE51400),
+                    };
+                    d.label(l.m.margin, b.bottom() + 8, small, colour, 255, text)?;
                 }
             }
         }
@@ -298,6 +423,11 @@ impl Page {
         let armed_before = self.facts.armed.take();
         let l = self.layout();
         let y = y - self.scroll.pixel();
+        if self.view == View::Passphrase {
+            let keyboard = self.tap_passphrase(conn, t, &l, x, y);
+            self.fit_scroll();
+            return (keyboard, false);
+        }
         if let Some(f) = l.field.filter(|f| f.contains(x, y)) {
             self.name.focused = true;
             self.name.tap(l.f.body, x - f.x - f.h / 4);
@@ -326,6 +456,7 @@ impl Page {
         match (id, hit) {
             (Id::Open(s), _) => self.open(View::Section(s)),
             (Id::Program(i), _) => self.open(View::Program(i)),
+            (Id::ChangePassphrase, _) => self.open(View::Passphrase),
             (Id::Perm(bit), Hit::Toggle) => self.set_permission(bit),
             (Id::Restart | Id::ShutDown, Hit::Row) => self.power(conn, t, id, armed_before),
             (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
@@ -443,6 +574,9 @@ fn main(_c: &Ctx) -> u64 {
         name: TextField::with_text(conf::NAME_MAX, &name),
         name_saved: name,
         saved: None,
+        pass: [TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS)],
+        pass_focus: None,
+        pass_result: None,
         facts: Facts::default(),
         facts_minute: 0,
         armed_at: 0,
@@ -507,6 +641,30 @@ fn main(_c: &Ctx) -> u64 {
                     page.scroll.jump(e.a as i32 * 3 * 24);
                     redraw = true;
                 }
+                ev::KEY if e.b != 0 && page.view == View::Passphrase && page.pass_focus.is_some() => {
+                    let i = page.pass_focus.unwrap_or(0);
+                    match page.pass[i].key(e.a, e.d) {
+                        // Enter: on to the next field, or (in the last) try the change
+                        Outcome::Submit if i + 1 < page.pass.len() => {
+                            page.pass[i].focused = false;
+                            page.pass[i + 1].focused = true;
+                            page.pass_focus = Some(i + 1);
+                            redraw = true;
+                        }
+                        Outcome::Submit => {
+                            page.pass[i].focused = false;
+                            page.pass_focus = None;
+                            let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
+                            page.change_passphrase(&mut conn, &mut t);
+                            redraw = true;
+                        }
+                        Outcome::Changed => {
+                            page.pass_result = None;
+                            redraw = true;
+                        }
+                        Outcome::Ignored => {}
+                    }
+                }
                 ev::KEY if e.b != 0 && page.name.focused => match page.name.key(e.a, e.d) {
                     Outcome::Submit => {
                         if let Some(n) = page.commit_name() {
@@ -531,6 +689,8 @@ fn main(_c: &Ctx) -> u64 {
                 }
                 // the shell hid the keyboard (Back, Home, another page): the field is done
                 ev::TEXT_INPUT_END => {
+                    page.pass_focus = None;
+                    page.pass.iter_mut().for_each(|f| f.focused = false);
                     if let Some(n) = page.commit_name() {
                         let _ = conn.set_name(&mut t, &n);
                     }

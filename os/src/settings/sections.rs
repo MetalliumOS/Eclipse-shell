@@ -79,6 +79,8 @@ pub enum Id {
     Perm(u8),
     Restart,
     ShutDown,
+    /// Security: open the page that changes the user's passphrase.
+    ChangePassphrase,
 }
 
 pub const TIMEOUTS: [(u32, &str); 6] = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "Never")];
@@ -190,7 +192,7 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             out.push(plain(Row::new("Magnification", Control::Switch(false)).unavailable(NOT_YET)));
         }
         Section::Security => {
-            out.push(plain(Row::new("Change passphrase", Control::Link).unavailable(NOT_YET)));
+            out.push((Id::ChangePassphrase, Row::new("Change passphrase", Control::Link).note("Needs the current one. Your files stay as they are.")));
             out.push(plain(Row::new("Users", Control::Link).unavailable(NOT_YET)));
             out.push(plain(Row::new("Screen lock", Control::Switch(false)).unavailable(NOT_YET)));
             out.push(plain(Row::new("Fingerprint", Control::Link).unavailable(NO_FINGERPRINT)));

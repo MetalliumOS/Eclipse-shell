@@ -65,6 +65,36 @@ impl Server {
                 }
                 OK
             }
+            op::PASSPHRASE => {
+                // only the settings program may change a passphrase
+                if let Some(id) = self.policy.settings_authority() {
+                    if !host.is_program(sender, id) {
+                        return err(p::E_PERM);
+                    }
+                }
+                let (a, b) = ((arg & 0xFF) as usize, ((arg >> 8) & 0xFF) as usize);
+                if a == 0 || b == 0 || a > p::PASSPHRASE_MAX || b > p::PASSPHRASE_MAX {
+                    return err(p::E_INVAL);
+                }
+                let page = self.st.sessions[sess].as_ref().map(|s| s.page);
+                let mut buf = [0u8; S::SCRATCH_BYTES];
+                let both = match page.and_then(|pg| host.shm(pg)) {
+                    Some(pg) => p::scratch_read(pg, a + b, &mut buf),
+                    None => return err(p::E_NOMEM),
+                };
+                let mut copy = [0u8; 2 * p::PASSPHRASE_MAX];
+                copy[..a + b].copy_from_slice(&both[..a + b]);
+                buf.fill(0);
+                let r = host.change_passphrase(&copy[..a], &copy[a..a + b]);
+                copy.fill(0);
+                if r == 0 {
+                    OK
+                } else if r == p::E_AUTH {
+                    err(p::E_AUTH)
+                } else {
+                    err(p::E_PERM)
+                }
+            }
             op::GL_RELOAD => {
                 // anyone may ask: it only makes the desktop role read the user's own file again
                 self.st.agent_queue.push(crate::AgentRequest::Reload);
