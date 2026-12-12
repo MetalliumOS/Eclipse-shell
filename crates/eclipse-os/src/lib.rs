@@ -37,6 +37,8 @@ const HELLO_REFUSED: u64 = 2;
 const GPU_FENCE: u64 = 39;
 /// Two buffers for tty 0 (`GPU_FLIP`, `BACK_BUFFER`, the driver's generation; docs/DRIVER-PLAN.md, stage 7c): the screen task's second buffer is its capability slot 14.
 const GPU_FLIP: u64 = 40;
+/// A rectangle filled with one colour by the display driver's GPU (`proto::gpu::GPU_FILL`, newer than the pinned driver library).
+const GPU_FILL: u64 = 41;
 const BACK_BUFFER: u64 = 12;
 const BACK_SLOT: u64 = 14;
 const BUFFER_SHIFT: u64 = 8;
@@ -117,15 +119,44 @@ pub struct OsHost {
     pub control: u64,
     /// The session service's endpoint (0: none), for [`Host::change_passphrase`].
     pub sessions: u64,
+    /// The display driver's endpoint and the buffer the next frame is drawn in (0, or 1 for tty 0's twin), for [`Host::gpu_fill`]. `gpu_fill_ok` goes false at the
+    /// first refusal (a machine whose driver has no GPU, or an older driver): the compositor then draws everything itself.
+    pub gpu: u64,
+    pub draw: u8,
+    gpu_fill_ok: bool,
+    gpu_fill_seen: bool,
 }
 
 impl OsHost {
     pub fn new(power: Option<u64>, control: u64, input: u64) -> OsHost {
-        OsHost { objects: Vec::new(), power, control, input, logout_asked: false, sessions: 0 }
+        OsHost { objects: Vec::new(), power, control, input, logout_asked: false, sessions: 0, gpu: 0, draw: 0, gpu_fill_ok: true, gpu_fill_seen: false }
     }
 }
 
 impl Host for OsHost {
+    fn gpu_fill(&mut self, r: eclipse_server::Rect, color: u32) -> bool {
+        if !self.gpu_fill_ok || self.gpu == 0 {
+            return false;
+        }
+        // (`GPU_FILL`: the driver's buffer number of tty 0's twin is 4; the rectangle as in `GPU_FLUSH2`)
+        let buffer = if self.draw == 1 { 4 } else { 0 };
+        let rect = r.x as u64 & 0xFFFF | (r.y as u64 & 0xFFFF) << 16 | (r.w as u64 & 0xFFFF) << 32 | (r.h as u64 & 0xFFFF) << 48;
+        match call(self.gpu, [GPU_FILL | buffer << metallium_driver_rt::proto::gpu::BUFFER_SHIFT, rect, color as u64]) {
+            (0, reply) if reply[0] == 0 => {
+                if !self.gpu_fill_seen {
+                    self.gpu_fill_seen = true;
+                    metallium_driver_rt::println!("[eclipse] the GPU fills large rectangles ({}x{} at {},{})", r.w, r.h, r.x, r.y);
+                }
+                true
+            }
+            other => {
+                metallium_driver_rt::println!("[eclipse] no GPU fills ({other:x?}): the compositor draws them itself");
+                self.gpu_fill_ok = false;
+                false
+            }
+        }
+    }
+
     fn shm_create(&mut self, pages: usize) -> Result<ShmId, i64> {
         let slot = svc(SHM_CREATE, pages as u64, 0, 0, 0, 0)[0] as i64;
         if slot < 0 {
@@ -398,7 +429,7 @@ impl Os {
         let proto = Proto { flush2: GPU_FLUSH2, flip: GPU_FLIP, async_flag: PRESENT_ASYNC, buffer_shift: BUFFER_SHIFT as u32, back_buffer: BACK_BUFFER };
         let desc = BufferDesc::new(w, h, w, Format::Xrgb8888).expect("the screen's size is a buffer's");
         let presenter = Presenter::new(GpuLink { gpu: cfg.gpu }, proto, desc, fence, fb2.is_some());
-        Os { server, host: OsHost { sessions: cfg.sessions, ..OsHost::new(cfg.power, cfg.control, cfg.input) }, cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, presenter, fb2 }
+        Os { server, host: OsHost { sessions: cfg.sessions, gpu: cfg.gpu, ..OsHost::new(cfg.power, cfg.control, cfg.input) }, cfg, fb, w, idle_since: 0, last_tick: 0, waiting: [0; 3], look_sent: 0, presenter, fb2 }
     }
 
     /// Serve what is waiting (requests, input, timers) and present what changed. Returns whether anything happened.
@@ -471,6 +502,7 @@ impl Os {
             if f.everything {
                 self.server.damage_all(); // (the whole picture is drawn: nothing in the buffer is trusted, and nothing needs copying)
             }
+            self.host.draw = f.draw as u8;
             let rects = match self.fb2.as_deref_mut() {
                 Some(fb2) if f.draw == 1 => {
                     for r in &f.catch_up {

@@ -89,6 +89,11 @@ pub trait Host {
     fn switch_user(&mut self) -> bool {
         false
     }
+    /// Fill `r` of the buffer being drawn with one colour using the machine's GPU, if it has one and the rectangle is worth the round trip. True: it is filled (as if drawn by the CPU).
+    /// False: draw it yourself. Only large rectangles are offered (see `render::fill_big`).
+    fn gpu_fill(&mut self, _r: Rect, _color: u32) -> bool {
+        false
+    }
 }
 
 /// Limits (`PLAN.md` §3.2).

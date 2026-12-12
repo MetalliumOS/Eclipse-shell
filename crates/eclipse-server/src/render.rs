@@ -55,6 +55,17 @@ fn fill(fb: &mut [u32], stride: i32, r: Rect, color: u32) {
     }
 }
 
+/// Rectangles of at least this many pixels are offered to the GPU first (`Host::gpu_fill`): below that the CPU is faster than the round trip (measured on the OnePlus 6T:
+/// a 540x400 fill is break-even at about 0.3 ms).
+const GPU_FILL_MIN_PIXELS: i64 = 200_000;
+
+fn fill_big(host: &mut dyn Host, fb: &mut [u32], stride: i32, r: Rect, color: u32) {
+    if r.w as i64 * r.h as i64 >= GPU_FILL_MIN_PIXELS && !r.is_empty() && host.gpu_fill(r, color) {
+        return;
+    }
+    fill(fb, stride, r, color);
+}
+
 impl Server {
     /// Bring `fb` (the screen, `stride` pixels a row) up to date. Returns the rectangles that changed, to present.
     pub fn render(&mut self, host: &mut dyn Host, fb: &mut [u32], stride: i32) -> Vec<Rect> {
@@ -69,7 +80,7 @@ impl Server {
             if !any {
                 return Vec::new();
             }
-            fill(fb, stride, screen, 0);
+            fill_big(host, fb, stride, screen, 0);
             return alloc::vec![screen];
         }
         // the pointer: where it was and where it is now
@@ -105,7 +116,7 @@ impl Server {
 
     fn paint(&mut self, host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect) {
         if !self.policy.paint_background(fb, stride, clip) {
-            fill(fb, stride, clip, self.st.look.background);
+            fill_big(host, fb, stride, clip, self.st.look.background);
         }
         let focus = self.st.focus;
         let look = self.st.look;
@@ -147,14 +158,14 @@ fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: 
     }
     if let Some((frame, _)) = &w.list {
         // a window drawn by a command list: the background, then the list on the client area (its origin is the client's corner; the clip keeps it inside)
-        fill(fb, stride, area, background);
+        fill_big(host, fb, stride, area, background);
         let mut canvas = Canvas::new(fb, stride, i32::MAX, stride);
         canvas.set_clip(GRect::new(area.x, area.y, area.w, area.h));
         render_at(&frame.list, &NoImages, &mut canvas, client.x, client.y);
         return;
     }
     let Some(buf) = w.shown else {
-        fill(fb, stride, area, background);
+        fill_big(host, fb, stride, area, background);
         return;
     };
     let (bw, bh) = (buf.w as i32, buf.h as i32);
@@ -163,12 +174,12 @@ fn draw_window(host: &mut dyn Host, fb: &mut [u32], stride: i32, clip: Rect, w: 
     // is background)
     let covered = intersect(&area, &Rect::new(client.x, client.y, bw, bh));
     let Some(px) = pool.and_then(|s| host.shm(s)) else {
-        fill(fb, stride, area, background);
+        fill_big(host, fb, stride, area, background);
         return;
     };
     // the part of the client area the buffer does not cover (a buffer of the old size while a resize is under way) is background
     if covered != area {
-        fill(fb, stride, area, background);
+        fill(fb, stride, area, background); // (the pool is borrowed from the host here)
     }
     for y in covered.y..covered.bottom() {
         let src = base + ((y - client.y) * bw + (covered.x - client.x)) as usize;
