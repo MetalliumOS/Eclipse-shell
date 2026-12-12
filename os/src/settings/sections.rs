@@ -73,6 +73,10 @@ pub enum Id {
     HighContrast,
     Clock24,
     Zone,
+    /// A program in the list of programs: its page.
+    Program(usize),
+    /// One permission (a bit of `ctl::PERMISSIONS`) of the program whose page is open.
+    Perm(u8),
 }
 
 pub const TIMEOUTS: [(u32, &str); 6] = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "Never")];
@@ -95,6 +99,17 @@ const NO_GPS: &str = "Not implemented yet: there is no location driver.";
 const NO_FINGERPRINT: &str = "Not implemented yet: there is no fingerprint sensor driver.";
 const NOT_YET: &str = "Not implemented yet.";
 
+/// An installed program and what it may do.
+pub struct Program {
+    pub id: String,
+    pub name: String,
+    /// The permissions its manifest declares (bits of `ctl::PERMISSIONS`) and those the user has taken away.
+    pub declared: u8,
+    pub off: u8,
+    /// What it may do, in words.
+    pub may: String,
+}
+
 /// The values the rows show that come from the system, made fresh when a section opens (and the clock each minute).
 #[derive(Default)]
 pub struct Facts {
@@ -103,8 +118,8 @@ pub struct Facts {
     pub zone: String,
     /// The Ethernet connection: (label, value) rows.
     pub ethernet: Vec<(&'static str, String)>,
-    /// The installed programs: (name, what each may do), from the program manager. None where it could not be asked.
-    pub programs: Option<Vec<(String, String)>>,
+    /// The installed programs, from the program manager. None where it could not be asked.
+    pub programs: Option<Vec<Program>>,
     /// What the machine is (`sysinfo::rows`).
     pub about: Vec<(&'static str, String)>,
 }
@@ -187,13 +202,12 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             out.push(plain(Row::heading("Installed")));
             match &facts.programs {
                 Some(list) => {
-                    for (name, may) in list {
-                        out.push(plain(Row::new(name, Control::Value(may))));
+                    for (i, p) in list.iter().enumerate() {
+                        out.push((Id::Program(i), Row::new(&p.name, Control::Link).note(&p.may)));
                     }
                 }
                 None => out.push(plain(Row::new("Installed programs", Control::Value("The program manager did not answer.")))),
             }
-            out.push(plain(Row::new("Change what a program may do", Control::Link).unavailable(NOT_YET)));
             out.push(plain(Row::new("Default programs", Control::Link).unavailable(NOT_YET)));
         }
         Section::Storage => {
@@ -214,6 +228,34 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
         }
     }
     out
+}
+
+/// The rows of a program's page: a switch for each permission its manifest declares (on: the program may). Settings' own permissions cannot be changed from
+/// Settings: taking away its window or its link to the program manager would leave it unable to give them back.
+pub fn program_rows(p: &Program) -> Vec<(Id, Row<'_>)> {
+    let mut out: Vec<(Id, Row<'_>)> = Vec::new();
+    let own = p.id == "settings";
+    for (bit, name, what) in eclipse_ui_perms() {
+        if p.declared & bit == 0 {
+            continue;
+        }
+        let on = p.off & bit == 0;
+        if own {
+            // (a dimmed switch would look off: say what it is)
+            out.push((Id::None, Row::new(name, Control::Value(if on { "Allowed" } else { "Not allowed" })).note("Settings cannot change its own permissions.")));
+        } else {
+            out.push((Id::Perm(bit), Row::new(name, Control::Switch(on)).note(what)));
+        }
+    }
+    if out.is_empty() {
+        out.push((Id::None, Row::new("Permissions", Control::Value("This program asks for none."))));
+    }
+    out.push((Id::None, Row::new("When it takes effect", Control::Value("The next time the program starts."))));
+    out
+}
+
+fn eclipse_ui_perms() -> impl Iterator<Item = (u8, &'static str, &'static str)> {
+    metallium_programs::ctl::PERMISSIONS.iter().copied()
 }
 
 /// The rows of the first page: one link a section.

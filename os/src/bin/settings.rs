@@ -43,6 +43,19 @@ const ZONE_STEP: i32 = 30;
 enum View {
     Index,
     Section(Section),
+    /// A program's page, from the list of programs (an index into `Facts::programs`).
+    Program(usize),
+}
+
+impl View {
+    /// Where Back goes.
+    fn parent(self) -> Option<View> {
+        match self {
+            View::Index => None,
+            View::Section(_) => Some(View::Index),
+            View::Program(_) => Some(View::Section(Section::Programs)),
+        }
+    }
 }
 
 struct Page {
@@ -111,6 +124,7 @@ impl Page {
         match self.view {
             View::Index => sections::index(),
             View::Section(s) => sections::rows(s, &|key| self.v(key), &self.facts),
+            View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(Vec::new, sections::program_rows),
         }
     }
 
@@ -119,7 +133,7 @@ impl Page {
         let f = Fonts::sized(&m, self.v(k::TEXT_SIZE));
         // the Metro header, as everywhere in the system: "SETTINGS" over a section's title (a tap on it goes back), the title alone on the index
         let title_y = m.margin;
-        let h = eclipse_ui::metro::header(&m, &f, title_y, self.caps(), self.title());
+        let h = eclipse_ui::metro::header(&m, &f, title_y, self.caps(), &self.title());
         let crumb = h.caps;
         let mut y = h.bottom;
         let mut field = None;
@@ -150,13 +164,15 @@ impl Page {
         match self.view {
             View::Index => None,
             View::Section(_) => Some("Settings"),
+            View::Program(_) => Some("Programs"),
         }
     }
 
-    fn title(&self) -> &'static str {
+    fn title(&self) -> String {
         match self.view {
-            View::Index => "Settings",
-            View::Section(s) => s.title(),
+            View::Index => String::from("Settings"),
+            View::Section(s) => String::from(s.title()),
+            View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(|| String::from("Program"), |p| p.name.clone()),
         }
     }
 
@@ -176,7 +192,7 @@ impl Page {
         if self.view == View::Section(Section::Network) {
             self.facts.ethernet = ethernet();
         }
-        if self.view == View::Section(Section::Programs) {
+        if matches!(self.view, View::Section(Section::Programs) | View::Program(_)) {
             self.facts.programs = programs();
         }
     }
@@ -197,8 +213,8 @@ impl Page {
         let g = |r: Rect| GRect::new(r.x, r.y, r.w, r.h);
         let mut d = CommandList::new();
         d.fill(GRect::new(0, 0, self.w, self.h), pal.background)?;
-        let h = eclipse_ui::metro::header(&l.m, &l.f, l.title_y + oy, self.caps(), self.title());
-        eclipse_ui::metro::record_header(&mut d, &l.m, &l.f, &pal, &h, l.title_y + oy, self.caps(), self.title())?;
+        let h = eclipse_ui::metro::header(&l.m, &l.f, l.title_y + oy, self.caps(), &self.title());
+        eclipse_ui::metro::record_header(&mut d, &l.m, &l.f, &pal, &h, l.title_y + oy, self.caps(), &self.title())?;
         if let Some(field) = l.field {
             let small = face_of(l.f.small);
             let heading = |d: &mut CommandList, y: i32, s: &str| d.label(l.m.margin, y + oy, small, accent, 255, s);
@@ -230,6 +246,18 @@ impl Page {
         Ok(d)
     }
 
+    /// Flip one permission of the program whose page is open: the program manager keeps what the user takes away (from the program's next start).
+    fn set_permission(&mut self, bit: u8) {
+        let View::Program(i) = self.view else { return };
+        let Some(p) = self.facts.programs.as_ref().and_then(|l| l.get(i)) else { return };
+        let off = (p.off ^ bit) & p.declared;
+        if !metallium_programs::ctl::set_policy(&p.id, off) {
+            println!("[settings] the program manager refused to change {}", p.id);
+        }
+        // (what the manager says now, not what was asked: a refusal leaves the switch where it was)
+        self.facts.programs = programs();
+    }
+
     /// Change a numeric setting: keep it, and tell the compositor (which tells everyone).
     fn set(&mut self, conn: &mut Connection, t: &mut OsTransport, key: u32, value: u32) {
         if self.v(key) == value {
@@ -258,7 +286,9 @@ impl Page {
         let leaving = self.name.focused;
         self.name.focused = false;
         if l.crumb.is_some_and(|r| r.inflate(8).contains(x, y)) {
-            self.open(View::Index);
+            if let Some(parent) = self.view.parent() {
+                self.open(parent);
+            }
             return (false, leaving);
         }
         if let Some(i) = l.swatches.iter().position(|s| s.contains(x, y)) {
@@ -274,6 +304,8 @@ impl Page {
         let flip = |p: &Page, key: u32| (p.v(key) == 0) as u32;
         match (id, hit) {
             (Id::Open(s), _) => self.open(View::Section(s)),
+            (Id::Program(i), _) => self.open(View::Program(i)),
+            (Id::Perm(bit), Hit::Toggle) => self.set_permission(bit),
             (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
             (Id::Timeout, Hit::Choose(n)) => self.set(conn, t, k::SCREEN_TIMEOUT, sections::TIMEOUTS[n].0),
             (Id::TextSize, Hit::Choose(n)) => self.set(conn, t, k::TEXT_SIZE, n as u32),
@@ -316,18 +348,18 @@ impl Page {
 }
 
 /// The installed programs and what each may do (what its manifest declares less what the user has taken away), from the program manager.
-fn programs() -> Option<Vec<(String, String)>> {
+fn programs() -> Option<Vec<sections::Program>> {
     use metallium_programs::ctl;
     let list = ctl::installed();
     if list.is_empty() {
         return None;
     }
+    let names = |bits: u8| ctl::PERMISSIONS.iter().filter(|(b, _, _)| bits & b != 0).map(|(_, n, _)| *n).collect::<Vec<_>>().join(", ");
     Some(
         list.into_iter()
             .map(|(id, name)| {
-                let may = match ctl::policy(&id) {
+                let (declared, off, may) = match ctl::policy(&id) {
                     Some(p) => {
-                        let names = |bits: u8| ctl::PERMISSIONS.iter().filter(|(b, _, _)| bits & b != 0).map(|(_, n, _)| *n).collect::<Vec<_>>().join(", ");
                         let mut s = match p.effective() {
                             0 => String::from("Nothing"),
                             bits => names(bits),
@@ -335,14 +367,11 @@ fn programs() -> Option<Vec<(String, String)>> {
                         if p.off != 0 {
                             s.push_str(&alloc::format!(" (taken away: {})", names(p.off)));
                         }
-                        if p.running {
-                            s.push_str(", running");
-                        }
-                        s
+                        (p.declared, p.off, s)
                     }
-                    None => String::from("Unknown"),
+                    None => (0, 0, String::from("Unknown")),
                 };
-                (name, may)
+                sections::Program { id, name, declared, off, may }
             })
             .collect(),
     )
@@ -488,9 +517,9 @@ fn main(_c: &Ctx) -> u64 {
                     if let Some(n) = page.commit_name() {
                         let _ = conn.set_name(&mut t, &n);
                     }
-                    if page.view != View::Index {
-                        // Back from a section: the list of sections
-                        page.open(View::Index);
+                    if let Some(parent) = page.view.parent() {
+                        // Back from a section: the list of sections (from a program's page: the list of programs)
+                        page.open(parent);
                         redraw = true;
                     } else {
                         conn.destroy(&mut t, num);
