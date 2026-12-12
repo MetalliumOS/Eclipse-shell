@@ -9,8 +9,8 @@ use eclipse_ui::fonts::{self, Fonts};
 use eclipse_ui::metrics::Metrics;
 use eclipse_ui::metro::{self, face_of};
 use eclipse_ui::theme::{Look, ON_ACCENT};
-use metallium_draw::{CommandList, Full, NoImages, Rect as GRect};
-use metallium_gfx::{Canvas, Rect};
+use metallium_draw::{CommandList, Full, Rect as GRect};
+use metallium_gfx::Rect;
 
 /// The colour of a problem (a folder that cannot be listed, a file that cannot be read).
 const ERR: u32 = 0xE0453A;
@@ -250,8 +250,7 @@ impl Screen<'_> {
         Hit::None
     }
 
-    /// The page scrolled by `oy` (0 or less), with row `pressed` highlighted, as a command list: all of it but the lines of a text file, which are in the monospace
-    /// face at a percentage of its size and have no command (see [`Screen::draw`]).
+    /// The page scrolled by `oy` (0 or less), with row `pressed` highlighted, as a command list.
     pub fn record(&self, l: &mut CommandList, oy: i32, pressed: Option<usize>) -> Result<(), Full> {
         let m = self.m();
         let f = self.f(&m);
@@ -317,35 +316,23 @@ impl Screen<'_> {
                     l.label(x, ty + f.body.line_height(), face_of(f.small), pal.subtle, 255, &detail)?;
                 }
             }
-            Body::Text { .. } => {}
+            Body::Text { .. } => {
+                let (scale, _, lh, _, gutter) = self.text_grid();
+                let digits = self.digits();
+                for (i, (num, text)) in self.wrapped().iter().enumerate() {
+                    let y = top + oy + i as i32 * lh;
+                    if y + lh < 0 || y > self.h {
+                        continue;
+                    }
+                    if let Some(k) = num {
+                        l.mono(m.margin, y, scale, pal.disabled, 255, &format!("{k:>digits$}"))?;
+                    }
+                    l.mono(m.margin + gutter, y, scale, pal.foreground, 255, text)?;
+                }
+            }
             Body::Problem { why, .. } => l.label(m.margin, top + oy, face_of(f.body), pal.subtle, 255, why)?,
         }
         Ok(())
-    }
-
-    /// The whole page on a canvas (for a text file, which a window cannot have drawn from a list): [`Screen::record`] drawn, then the file's lines in the monospace face.
-    pub fn draw(&self, c: &mut Canvas, oy: i32, pressed: Option<usize>) {
-        let mut l = CommandList::new();
-        let _ = self.record(&mut l, oy, pressed);
-        metallium_draw_soft::render(&l, &NoImages, c);
-        if let Body::Text { .. } = self.body {
-            let m = self.m();
-            let pal = self.look.pal();
-            let (_, top) = self.head();
-            let (scale, _, lh, _, gutter) = self.text_grid();
-            let digits = self.digits();
-            for (i, (num, text)) in self.wrapped().iter().enumerate() {
-                let y = top + oy + i as i32 * lh;
-                if y + lh < 0 || y > self.h {
-                    continue;
-                }
-                if let Some(k) = num {
-                    let s = format!("{k:>digits$}");
-                    fonts::mono_label(c, m.margin, y, scale, pal.disabled, &s);
-                }
-                fonts::mono_label(c, m.margin + gutter, y, scale, pal.foreground, text);
-            }
-        }
     }
 }
 
