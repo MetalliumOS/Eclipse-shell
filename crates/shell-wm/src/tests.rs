@@ -589,6 +589,24 @@ fn the_action_center_opens_over_a_page_which_never_sees_the_taps_and_back_closes
 }
 
 #[test]
+fn the_action_center_comes_down_over_the_start_screen_and_goes_away_again() {
+    // (the start screen's redraw only repaints what its own drawing changed: the panel is drawn over it and has to be damaged by itself)
+    let mut s = sim();
+    s.render();
+    let p = PagePolicy::new(W, H);
+    let panel = p.center().panel();
+    let shot = |s: &mut Sim| -> alloc::vec::Vec<u32> { (0..panel.h).step_by(3).flat_map(|y| (0..panel.w).step_by(7).map(move |x| (x, y))).map(|(x, y)| s.pixel(x, y)).collect() };
+    let before = shot(&mut s);
+    let (bx, by) = p.center().bar_center();
+    tap(&mut s, bx, by);
+    s.render();
+    assert_ne!(shot(&mut s), before, "the panel is drawn over the start screen");
+    tap(&mut s, W / 2, panel.bottom() + 40); // (a tap below the panel puts it away; Esc would also leave the keyboard focus mark on a tile)
+    s.render();
+    assert_eq!(shot(&mut s), before, "and a tap below it takes it away again");
+}
+
+#[test]
 fn pages_start_below_the_status_bar() {
     let mut s = sim();
     let mut a = Painter::connect(&mut s, 7);

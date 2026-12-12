@@ -98,6 +98,9 @@ pub struct PagePolicy {
     accent: usize,
     /// The status bar across the top and the action center that comes down from it.
     center: Center,
+    /// Whether the action center was down at the last `redraw`: the start screen's redraw only repaints what its own drawing changed, and the panel is drawn over it
+    /// (`paint_overlay`), so the panel's area has to be damaged when it goes down and when it goes up.
+    center_shown: bool,
 }
 
 impl PagePolicy {
@@ -108,6 +111,7 @@ impl PagePolicy {
         PagePolicy {
             shell: Shell::with_inset(u.w, u.h, sb),
             center: Center::new(u.w, u.h),
+            center_shown: false,
             pages: Vec::new(),
             home: true,
             exec: Vec::new(),
@@ -205,6 +209,12 @@ impl PagePolicy {
     /// the whole screen is damaged as before.
     fn redraw(&mut self, c: &mut Ctl<'_>) {
         let screen = c.screen();
+        let open = self.center.is_open();
+        if open || self.center_shown {
+            let p = self.center.panel();
+            c.damage(Rect::new(p.x, p.y, p.w, p.h));
+        }
+        self.center_shown = open;
         let new = self.with_background(|l, images| Frame::new(l.clone(), images, &SoftMeasure));
         match (&self.frame, &new) {
             (Some(old), Some(new)) => {
