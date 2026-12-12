@@ -960,6 +960,9 @@ fn only_the_settings_program_sets_the_time_and_only_a_sane_one() {
     assert_eq!(b.conn.set_time(&mut s.client(8), 5), Err(p::E_INVAL), "1970");
     assert_eq!(b.conn.set_time(&mut s.client(8), 4_200_000_000_000), Err(p::E_INVAL), "2103");
     assert!(s.host.time_calls.is_empty());
+    s.host.standard_user = true;
+    assert_eq!(b.conn.set_time(&mut s.client(8), 1_800_000_000_000), Err(p::E_PERM), "a standard user's Settings");
+    s.host.standard_user = false;
     b.conn.set_time(&mut s.client(8), 1_800_000_000_000).unwrap();
     assert_eq!(s.host.time_calls, [1_800_000_000_000]);
 }

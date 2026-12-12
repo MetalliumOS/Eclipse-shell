@@ -276,6 +276,15 @@ impl Host for OsHost {
         }
     }
 
+    fn is_admin(&self, task: Task) -> bool {
+        // the session service: ADMIN (task id << 8)
+        if self.sessions == 0 {
+            return false;
+        }
+        let (st, r) = call(self.sessions, [10 | (task as u64) << 8, 0, 0]);
+        st == 0 && r[0] == 0 && r[1] == 1
+    }
+
     fn set_time(&mut self, unix_ms: u64) -> i64 {
         // SETTIME(unix_ns, admin): the power right is what lets the screen task set the clock
         match self.power {

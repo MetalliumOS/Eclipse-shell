@@ -71,6 +71,9 @@ impl Server {
                         return err(p::E_PERM);
                     }
                 }
+                if !host.is_admin(sender) {
+                    return err(p::E_PERM);
+                }
                 // (2024 to 2100, as the kernel takes it)
                 if !(1_704_067_200_000..4_102_444_800_000).contains(&w[1]) {
                     return err(p::E_INVAL);

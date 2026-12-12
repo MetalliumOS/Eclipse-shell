@@ -68,6 +68,10 @@ pub trait Host {
     fn power(&mut self, _what: u32) -> i64 {
         -1
     }
+    /// Whether `task` belongs to an administrator's session (the session service says). Where there is no session service, the answer is no.
+    fn is_admin(&self, _task: Task) -> bool {
+        false
+    }
     /// Set the wall clock to `unix_ms` (milliseconds since 1970, UTC), if the compositor holds the right to. 0 when it was set; negative otherwise.
     fn set_time(&mut self, _unix_ms: u64) -> i64 {
         -1

@@ -105,6 +105,8 @@ enum PassResult {
     NetSet,
     NetDhcp,
     NetBad,
+    /// Not an administrator's session: the clock and the network address are for administrators.
+    AdminOnly,
 }
 
 /// The longest passphrase, in characters (the protocol limits it in bytes).
@@ -373,7 +375,7 @@ impl Page {
         self.pass_result = Some(match parsed {
             (Some(addr), Some(mask), Ok(gateway), Ok(dns)) => match net::configure(Some(&net::Config { addr, mask, gateway, dns })) {
                 Ok(()) => PassResult::NetSet,
-                Err(e) if e.kind == ErrorKind::PermissionDenied => PassResult::Refused,
+                Err(e) if e.kind == ErrorKind::PermissionDenied => PassResult::AdminOnly,
                 Err(_) => PassResult::NetBad,
             },
             _ => PassResult::NetBad,
@@ -385,7 +387,7 @@ impl Page {
     fn use_dhcp(&mut self) {
         self.pass_result = Some(match metallium_programs::net::configure(None) {
             Ok(()) => PassResult::NetDhcp,
-            Err(_) => PassResult::Refused,
+            Err(_) => PassResult::AdminOnly,
         });
         self.refresh_facts();
     }
@@ -398,7 +400,7 @@ impl Page {
             Some(ms) => match conn.set_time(t, ms) {
                 Ok(()) => PassResult::TimeSet,
                 Err(eclipse_proto::E_INVAL) => PassResult::TimeBad,
-                Err(_) => PassResult::Refused,
+                Err(_) => PassResult::AdminOnly,
             },
         });
     }
@@ -490,6 +492,7 @@ impl Page {
                         PassResult::Wrong => ("The current passphrase is wrong.", 0xE51400),
                         PassResult::Mismatch => ("The two new passphrases are not the same.", 0xE51400),
                         PassResult::Empty => ("Type the current and the new passphrase.", 0xE51400),
+                        PassResult::AdminOnly => ("Only an administrator can change this.", 0xE51400),
                         PassResult::Refused => ("Not allowed here.", 0xE51400),
                         PassResult::TimeSet => ("Date and time set.", ACCENTS[1]),
                         PassResult::TimeBad => ("That is not a date and time (2024 to 2100).", 0xE51400),
