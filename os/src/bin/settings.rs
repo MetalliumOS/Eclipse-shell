@@ -279,6 +279,8 @@ impl Page {
         self.facts_minute = now.map_or(0, |t| t / 60_000);
         self.facts.zone = eclipse_ui::time::zone_text(zone);
         self.facts.about = sysinfo::rows(self.screen);
+        self.facts.space = metallium_programs::fs::space().ok();
+        self.facts.space_text = self.facts.space.map_or_else(String::new, |(free, total)| alloc::format!("{} of {}", size_text(total.saturating_sub(free)), size_text(total)));
         if self.view == View::Section(Section::Network) {
             self.facts.ethernet = ethernet();
         }
@@ -681,6 +683,17 @@ fn ethernet() -> Vec<(&'static str, String)> {
         Err(e) if e.kind == ErrorKind::AddrNotAvailable => alloc::vec![("Status", String::from("Waiting for an address (DHCP)"))],
         Err(e) if e.kind == ErrorKind::PermissionDenied => alloc::vec![("Status", String::from("Settings may not ask the network service"))],
         Err(e) => alloc::vec![("Status", alloc::format!("No network ({e:?})"))],
+    }
+}
+
+/// A size as people read it: "812 MiB", "1.2 GiB".
+fn size_text(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    if bytes >= GIB {
+        alloc::format!("{}.{} GiB", bytes / GIB, bytes % GIB * 10 / GIB)
+    } else {
+        alloc::format!("{} MiB", bytes / MIB)
     }
 }
 

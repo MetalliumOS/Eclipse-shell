@@ -126,6 +126,10 @@ pub struct Facts {
     pub zone: String,
     /// The Ethernet connection: (label, value) rows.
     pub ethernet: Vec<(&'static str, String)>,
+    /// The data partition: (free bytes, total bytes), if the file service answered.
+    pub space: Option<(u64, u64)>,
+    /// `space` as text ("1.2 GiB of 8.0 GiB").
+    pub space_text: String,
     /// The installed programs, from the program manager. None where it could not be asked.
     pub programs: Option<Vec<Program>>,
     /// The power row that was tapped once and waits for a second tap, and whether the compositor refused the last request.
@@ -226,7 +230,10 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
                 let label = if *label == "RAM" { "Memory in use" } else { "Storage device" };
                 out.push(plain(Row::new(label, Control::Value(value))));
             }
-            out.push(plain(Row::new("Space used", Control::Value("Unknown")).unavailable(NOT_YET)));
+            match facts.space {
+                Some(_) => out.push(plain(Row::new("Space used", Control::Value(&facts.space_text)).note("Counts what has been written and not yet cleaned up, so it can look larger than your files."))),
+                None => out.push(plain(Row::new("Space used", Control::Value("The file service did not answer.")))),
+            }
         }
         Section::Power => {
             // (the first tap arms a row, the second does it: a stray tap must not switch the machine off)

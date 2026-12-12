@@ -15,7 +15,7 @@ use eclipse_ui::metrics::Metrics;
 use eclipse_ui::scroll::Tail;
 use eclipse_ui::theme::{self, Look};
 use eclipse_ui::widgets::{Outcome, TextField};
-use metallium_gfx::Canvas;
+use metallium_draw::{CommandList, Full, Rect as GRect};
 use metallium_programs::fs::Fs;
 use metallium_programs::*;
 
@@ -272,54 +272,50 @@ impl Term {
         self.input.set_cursor(at.max(0) as usize);
     }
 
-    fn draw(&self, px: &mut [u32]) {
+    /// The page as a command list (the compositor draws it): the scrollback and prompt as monospace text, the `fetch` logo as lines, and the cursor.
+    fn record(&self) -> Result<CommandList, Full> {
         let m = Metrics::for_screen(self.w, self.h);
         let (scale, cw, ch, cols, top, view) = self.grid();
-        let mut c = Canvas::new(px, self.w, self.h, self.w);
-        c.fill(c.bounds(), self.look.pal().background);
+        let mut l = CommandList::new();
+        l.fill(GRect::new(0, 0, self.w, self.h), self.look.pal().background)?;
         let (rows, first_prompt) = self.rows();
         let side = 8 * ch;
         let indent = side + cw;
         // the view: rows scroll inside it
-        c.set_clip(metallium_gfx::Rect::new(0, top, self.w, view));
-        let mut art: Option<Vec<u32>> = None;
+        l.push_clip(GRect::new(0, top, self.w, view))?;
+        let mut logo_at: Option<i32> = None;
         for (i, (col, t, slice)) in rows.iter().enumerate() {
             let y = top + self.tail.offset() + i as i32 * ch;
             if y + ch < top || y > top + view {
                 continue;
             }
             if *slice == 0 {
-                fonts::mono_label(&mut c, m.margin, y, scale, self.shade(*col), t);
+                l.mono(m.margin, y, scale, self.shade(*col), 255, t)?;
                 continue;
             }
-            // the logo beside `fetch`, drawn at the size of its eight rows (nearest neighbour), a row's slice at a time
-            let art = art.get_or_insert_with(|| {
-                let mut src = alloc::vec![0u32; logo::SIZE * logo::SIZE];
-                logo::draw(&mut src, logo::SIZE, 0, 0, 0x404040, 0xC0C0C0, 0xFFFFFF);
-                let n = side as usize;
-                (0..n * n)
-                    .map(|k| src[(k / n * logo::SIZE / n) * logo::SIZE + (k % n * logo::SIZE / n)])
-                    .collect()
-            });
-            let from = (*slice as i32 - 1) * ch;
-            c.blit(
-                &art[(from * side) as usize..((from + ch) * side) as usize],
-                side,
-                ch,
-                side,
-                m.margin,
-                y,
-            );
-            fonts::mono_label(&mut c, m.margin + indent, y, scale, self.shade(*col), t);
+            // the logo beside `fetch` spans eight rows: its top is where its first row is
+            logo_at.get_or_insert(y - (*slice as i32 - 1) * ch);
+            l.mono(m.margin + indent, y, scale, self.shade(*col), 255, t)?;
         }
+        if let Some(y0) = logo_at {
+            // (lines at the size of the eight rows; the logo is `logo::SIZE` pixels square)
+            let unit = side as i64 * 16 / logo::SIZE as i64;
+            let pt = |p: (i32, i32)| ((m.margin as i64 * 16 + p.0 as i64 * unit) as i32, (y0 as i64 * 16 + p.1 as i64 * unit) as i32);
+            let mut full = Ok(());
+            logo::lines(&mut |a, b, color| {
+                if full.is_ok() {
+                    full = l.line(pt(a), pt(b), 20, color, 255);
+                }
+            }, 0x404040, 0xC0C0C0, 0xFFFFFF);
+            full?;
+        }
+        l.pop_clip()?;
         // the cursor, in the prompt's rows
         let at = self.prompt().chars().count() + self.input.cursor();
         let (row, col) = (first_prompt as i32 + (at / cols) as i32, (at % cols) as i32);
         let y = top + self.tail.offset() + row * ch;
-        c.fill(
-            metallium_gfx::Rect::new(m.margin + col * cw, y + 1, 2, ch - 2),
-            self.accent(),
-        );
+        l.fill(GRect::new(m.margin + col * cw, y + 1, 2, ch - 2), self.accent())?;
+        Ok(l)
     }
 }
 
@@ -445,9 +441,8 @@ fn main(_c: &Ctx) -> u64 {
         }
         let moving = term.tail.tick(sysinfo::now_ms());
         if redraw || moving {
-            if let Some(px) = conn.back_buffer(&mut t, num) {
-                term.draw(px);
-                let _ = conn.commit(&mut t, num, None, false);
+            if let Ok(list) = term.record() {
+                let _ = conn.commit_list(&mut t, num, &list, false);
                 redraw = false;
             }
         }
