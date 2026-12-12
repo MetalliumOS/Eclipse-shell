@@ -83,6 +83,8 @@ pub enum Id {
     ChangePassphrase,
     /// Date & time: open the page that sets the date and time by hand.
     SetTime,
+    /// Network: open the page that sets the address by hand.
+    StaticIp,
 }
 
 pub const TIMEOUTS: [(u32, &str); 6] = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "Never")];
@@ -163,7 +165,7 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             for (label, value) in &facts.ethernet {
                 out.push(plain(Row::new(label, Control::Value(value))));
             }
-            out.push(plain(Row::new("Static address and name server", Control::Link).unavailable(NOT_YET)));
+            out.push((Id::StaticIp, Row::new("Static address and name server", Control::Link)));
             out.push(plain(Row::heading("Wireless")));
             out.push(plain(Row::new("Wi-Fi", Control::Switch(false)).unavailable(NO_WIFI)));
             out.push(plain(Row::new("Bluetooth", Control::Switch(false)).unavailable(NO_BLUETOOTH)));

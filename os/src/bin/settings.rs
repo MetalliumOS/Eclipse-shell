@@ -51,6 +51,8 @@ enum View {
     Passphrase,
     /// Date & time > Set date and time by hand.
     SetTime,
+    /// Network & internet > Static address and name server.
+    StaticIp,
 }
 
 impl View {
@@ -62,6 +64,7 @@ impl View {
             View::Program(_) => Some(View::Section(Section::Programs)),
             View::Passphrase => Some(View::Section(Section::Security)),
             View::SetTime => Some(View::Section(Section::DateTime)),
+            View::StaticIp => Some(View::Section(Section::Network)),
         }
     }
 }
@@ -72,12 +75,17 @@ impl View {
         match self {
             View::Passphrase => &["Current passphrase", "New passphrase", "New passphrase again"],
             View::SetTime => &["Date (year-month-day)", "Time (hour:minute, 24-hour)"],
+            View::StaticIp => &["Address (like 192.168.1.20)", "Subnet mask (like 255.255.255.0)", "Gateway (empty: none)", "Name server (empty: none)"],
             _ => &[],
         }
     }
 
     fn button(self) -> &'static str {
-        if self == View::SetTime { "Set date and time" } else { "Change passphrase" }
+        match self {
+            View::SetTime => "Set date and time",
+            View::StaticIp => "Use this address",
+            _ => "Change passphrase",
+        }
     }
 }
 
@@ -93,6 +101,10 @@ enum PassResult {
     /// The time page: set, or not a date or time.
     TimeSet,
     TimeBad,
+    /// The network page: set by hand, DHCP asked for again, not an address that can work.
+    NetSet,
+    NetDhcp,
+    NetBad,
 }
 
 /// The longest passphrase, in characters (the protocol limits it in bytes).
@@ -110,7 +122,7 @@ struct Page {
     name_saved: String,
     saved: Option<bool>,
     /// The passphrase page: current, new and new again; which has the keyboard; what the last try said.
-    pass: [TextField; 3],
+    pass: [TextField; 4],
     pass_focus: Option<usize>,
     pass_result: Option<PassResult>,
     facts: Facts,
@@ -141,6 +153,8 @@ struct Layout {
     /// The passphrase page: its three fields and its button.
     pass_fields: Vec<Rect>,
     pass_button: Option<Rect>,
+    /// The network page's second button (back to DHCP).
+    pass_button2: Option<Rect>,
     /// Where the form starts.
     form_y: i32,
     content: i32,
@@ -173,7 +187,7 @@ impl Page {
         match self.view {
             View::Index => sections::index(),
             View::Section(s) => sections::rows(s, &|key| self.v(key), &self.facts),
-            View::Passphrase | View::SetTime => Vec::new(),
+            View::Passphrase | View::SetTime | View::StaticIp => Vec::new(),
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(Vec::new, sections::program_rows),
         }
     }
@@ -204,6 +218,7 @@ impl Page {
         }
         let mut pass_fields = Vec::new();
         let mut pass_button = None;
+        let mut pass_button2 = None;
         if !self.view.heads().is_empty() {
             let field_h = (f.body.line_height() * 2).max(56);
             for _ in self.view.heads() {
@@ -213,9 +228,13 @@ impl Page {
             }
             y += m.margin / 2;
             pass_button = Some(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
+            if self.view == View::StaticIp {
+                y += field_h + 10;
+                pass_button2 = Some(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
+            }
             y += field_h + 12 + f.small.line_height() * 2; // (room for what it says)
         }
-        let mut l = Layout { m, f, crumb, title_y, field, swatches, pass_fields, pass_button, form_y: y, content: 0 };
+        let mut l = Layout { m, f, crumb, title_y, field, swatches, pass_fields, pass_button, pass_button2, form_y: y, content: 0 };
         let rows = self.rows();
         let only: Vec<Row<'_>> = rows.iter().map(|(_, r)| *r).collect();
         l.content = y + self.form(&l).total(&only) + m.margin;
@@ -230,6 +249,7 @@ impl Page {
             View::Program(_) => Some("Programs"),
             View::Passphrase => Some("Security"),
             View::SetTime => Some("Date & time"),
+            View::StaticIp => Some("Network & internet"),
         }
     }
 
@@ -240,6 +260,7 @@ impl Page {
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(|| String::from("Program"), |p| p.name.clone()),
             View::Passphrase => String::from("Passphrase"),
             View::SetTime => String::from("Set time"),
+            View::StaticIp => String::from("Static address"),
         }
     }
 
@@ -274,6 +295,14 @@ impl Page {
         for (i, f) in self.pass.iter_mut().enumerate() {
             f.masked = v == View::Passphrase;
             let _ = i;
+        }
+        if v == View::StaticIp {
+            if let Ok(c) = metallium_programs::net::config() {
+                self.pass[0].set_text(&alloc::format!("{}", c.addr));
+                self.pass[1].set_text(&alloc::format!("{}", c.mask));
+                self.pass[2].set_text(&c.gateway.map_or(String::new(), |g| alloc::format!("{g}")));
+                self.pass[3].set_text(&c.dns.map_or(String::new(), |d| alloc::format!("{d}")));
+            }
         }
         if v == View::SetTime {
             let zone = k::zone_minutes(self.v(k::TIME_ZONE));
@@ -318,17 +347,47 @@ impl Page {
             }
         } else if l.pass_button.is_some_and(|b| b.contains(x, y)) {
             self.submit_form(conn, t);
+        } else if l.pass_button2.is_some_and(|b| b.contains(x, y)) {
+            self.use_dhcp();
         }
         false
     }
 
     /// The button (or Enter in the last field) of a form page.
     fn submit_form(&mut self, conn: &mut Connection, t: &mut OsTransport) {
-        if self.view == View::SetTime {
+        if self.view == View::StaticIp {
+            self.set_static();
+        } else if self.view == View::SetTime {
             self.set_time(conn, t);
         } else {
             self.change_passphrase(conn, t);
         }
+    }
+
+    /// Use the address typed on the network page (the network service checks that it can work).
+    fn set_static(&mut self) {
+        use metallium_programs::io::ErrorKind;
+        use metallium_programs::net::{self, Ipv4Addr};
+        let opt = |s: &str| -> Result<Option<Ipv4Addr>, ()> { if s.trim().is_empty() { Ok(None) } else { Ipv4Addr::parse(s.trim()).map(Some).ok_or(()) } };
+        let parsed = (Ipv4Addr::parse(self.pass[0].text().trim()), Ipv4Addr::parse(self.pass[1].text().trim()), opt(self.pass[2].text()), opt(self.pass[3].text()));
+        self.pass_result = Some(match parsed {
+            (Some(addr), Some(mask), Ok(gateway), Ok(dns)) => match net::configure(Some(&net::Config { addr, mask, gateway, dns })) {
+                Ok(()) => PassResult::NetSet,
+                Err(e) if e.kind == ErrorKind::PermissionDenied => PassResult::Refused,
+                Err(_) => PassResult::NetBad,
+            },
+            _ => PassResult::NetBad,
+        });
+        self.refresh_facts();
+    }
+
+    /// Go back to an address from DHCP.
+    fn use_dhcp(&mut self) {
+        self.pass_result = Some(match metallium_programs::net::configure(None) {
+            Ok(()) => PassResult::NetDhcp,
+            Err(_) => PassResult::Refused,
+        });
+        self.refresh_facts();
     }
 
     /// Set the machine's date and time from what was typed (read in the time zone shown).
@@ -417,7 +476,15 @@ impl Page {
                 d.fill(g(b), accent)?;
                 let w = l.f.body.width(self.view.button());
                 d.label(b.x + (b.w - w) / 2, b.y + (b.h - l.f.body.line_height()) / 2, face_of(l.f.body), ON_ACCENT, 255, self.view.button())?;
+                if let Some(b2) = l.pass_button2 {
+                    let b2 = b2.translate(0, oy);
+                    d.fill(g(b2), pal.panel_active)?;
+                    let label = "Ask DHCP for an address instead";
+                    let w = l.f.body.width(label);
+                    d.label(b2.x + (b2.w - w) / 2, b2.y + (b2.h - l.f.body.line_height()) / 2, face_of(l.f.body), pal.foreground, 255, label)?;
+                }
                 if let Some(res) = self.pass_result {
+                    let b = l.pass_button2.map_or(b, |b2| b2.translate(0, oy));
                     let (text, colour) = match res {
                         PassResult::Changed => ("Passphrase changed.", ACCENTS[1]),
                         PassResult::Wrong => ("The current passphrase is wrong.", 0xE51400),
@@ -426,6 +493,9 @@ impl Page {
                         PassResult::Refused => ("Not allowed here.", 0xE51400),
                         PassResult::TimeSet => ("Date and time set.", ACCENTS[1]),
                         PassResult::TimeBad => ("That is not a date and time (2024 to 2100).", 0xE51400),
+                        PassResult::NetSet => ("Address set. It is used at once.", ACCENTS[1]),
+                        PassResult::NetDhcp => ("Asking for an address.", ACCENTS[1]),
+                        PassResult::NetBad => ("That cannot work: check the address, the mask and that the gateway is on the same network.", 0xE51400),
                         PassResult::Failed => ("Could not change it (at most 64 bytes).", 0xE51400),
                     };
                     d.label(l.m.margin, b.bottom() + 8, small, colour, 255, text)?;
@@ -519,6 +589,7 @@ impl Page {
             (Id::Program(i), _) => self.open(View::Program(i)),
             (Id::ChangePassphrase, _) => self.open(View::Passphrase),
             (Id::SetTime, _) => self.open(View::SetTime),
+            (Id::StaticIp, _) => self.open(View::StaticIp),
             (Id::Perm(bit), Hit::Toggle) => self.set_permission(bit),
             (Id::Restart | Id::ShutDown, Hit::Row) => self.power(conn, t, id, armed_before),
             (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
@@ -601,7 +672,7 @@ fn ethernet() -> Vec<(&'static str, String)> {
             let mut rows = alloc::vec![("Status", String::from("Connected")), ("Address", alloc::format!("{}/{prefix}", c.addr))];
             rows.push(("Gateway", c.gateway.map_or(String::from("None"), |g| alloc::format!("{g}"))));
             rows.push(("Name server", c.dns.map_or(String::from("None"), |d| alloc::format!("{d}"))));
-            rows.push(("Configured by", String::from("DHCP")));
+            rows.push(("Configured by", String::from(if metallium_programs::net::is_static().unwrap_or(false) { "You (static address)" } else { "DHCP" })));
             rows
         }
         Err(e) if e.kind == ErrorKind::AddrNotAvailable => alloc::vec![("Status", String::from("Waiting for an address (DHCP)"))],
@@ -636,7 +707,7 @@ fn main(_c: &Ctx) -> u64 {
         name: TextField::with_text(conf::NAME_MAX, &name),
         name_saved: name,
         saved: None,
-        pass: [TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS)],
+        pass: [TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS), TextField::secret(PASS_CHARS), TextField::new(PASS_CHARS)],
         pass_focus: None,
         pass_result: None,
         facts: Facts::default(),
