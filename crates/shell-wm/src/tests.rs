@@ -930,3 +930,20 @@ fn a_page_drawn_by_a_list_fades_in_and_is_the_same_incremental_or_not() {
     let centre = t.inc.pixel(100, 300);
     assert_eq!(centre, RED, "the page is complete when the transition ends");
 }
+
+#[test]
+fn only_the_settings_program_may_switch_off_or_restart_the_machine() {
+    use eclipse_proto as p;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = (a.pump(&mut s, RED), b.pump(&mut s, RED));
+    s.host.program_ids.insert(8, String::from("settings"));
+    assert_eq!(a.conn.power(&mut s.client(7), 0), Err(p::E_PERM), "another program");
+    assert_eq!(a.conn.power(&mut s.client(7), 1), Err(p::E_PERM));
+    assert!(s.host.power_calls.is_empty(), "nothing was switched");
+    assert_eq!(b.conn.power(&mut s.client(8), 7), Err(p::E_INVAL), "no such operation");
+    b.conn.power(&mut s.client(8), p::power::RESTART).unwrap();
+    b.conn.power(&mut s.client(8), p::power::OFF).unwrap();
+    assert_eq!(s.host.power_calls, [1, 0]);
+}

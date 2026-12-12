@@ -77,6 +77,8 @@ pub enum Id {
     Program(usize),
     /// One permission (a bit of `ctl::PERMISSIONS`) of the program whose page is open.
     Perm(u8),
+    Restart,
+    ShutDown,
 }
 
 pub const TIMEOUTS: [(u32, &str); 6] = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "Never")];
@@ -120,6 +122,9 @@ pub struct Facts {
     pub ethernet: Vec<(&'static str, String)>,
     /// The installed programs, from the program manager. None where it could not be asked.
     pub programs: Option<Vec<Program>>,
+    /// The power row that was tapped once and waits for a second tap, and whether the compositor refused the last request.
+    pub armed: Option<Id>,
+    pub power_refused: bool,
     /// What the machine is (`sysinfo::rows`).
     pub about: Vec<(&'static str, String)>,
 }
@@ -218,8 +223,16 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             out.push(plain(Row::new("Space used", Control::Value("Unknown")).unavailable(NOT_YET)));
         }
         Section::Power => {
-            out.push(plain(Row::new("Restart", Control::Button).unavailable("Not implemented yet here: Shut down and Boot loader are at the bottom of the program list.")));
-            out.push(plain(Row::new("Shut down", Control::Button).unavailable(NOT_YET)));
+            // (the first tap arms a row, the second does it: a stray tap must not switch the machine off)
+            let row = |id: Id, idle: &'static str, armed: &'static str, note: &'static str| {
+                let (label, note) = if facts.armed == Some(id) { (armed, "Tap again to do it. Every user's programs stop.") } else { (idle, note) };
+                (id, Row::new(label, Control::Button).note(note))
+            };
+            out.push(row(Id::Restart, "Restart", "Restart now?", "Restarts the machine."));
+            out.push(row(Id::ShutDown, "Shut down", "Shut down now?", "Switches the machine off."));
+            if facts.power_refused {
+                out.push(plain(Row::new("Not allowed here", Control::Value("The compositor does not hold the right to switch the machine off or restart it."))));
+            }
         }
         Section::About => {
             for (label, value) in &facts.about {

@@ -49,6 +49,22 @@ impl Server {
                 }
                 self.set_setting(host, arg, w)
             }
+            op::POWER => {
+                // only the settings program may switch the machine off or restart it
+                if let Some(id) = self.policy.settings_authority() {
+                    if !host.is_program(sender, id) {
+                        return err(p::E_PERM);
+                    }
+                }
+                if arg > p::power::BOOTLOADER {
+                    return err(p::E_INVAL);
+                }
+                // (it does not return when it works)
+                if host.power(arg) < 0 {
+                    return err(p::E_PERM);
+                }
+                OK
+            }
             op::GL_RELOAD => {
                 // anyone may ask: it only makes the desktop role read the user's own file again
                 self.st.agent_queue.push(crate::AgentRequest::Reload);

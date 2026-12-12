@@ -38,6 +38,8 @@ use sections::{Facts, Id, Section};
 const SLOP: i32 = 12;
 /// The time-zone stepper moves by half an hour.
 const ZONE_STEP: i32 = 30;
+/// How long a power row stays armed after its first tap (ms).
+const ARMED_MS: u32 = 4000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -72,6 +74,8 @@ struct Page {
     facts: Facts,
     /// The minute the facts were made in (the clock is redrawn when it changes).
     facts_minute: u64,
+    /// When the armed power row was armed (`sysinfo::now_ms`).
+    armed_at: u32,
     scroll: Scroller,
     /// Where the pointer went down (page coordinates), whether it has become a scroll, and the last point and time for the speed.
     press: Option<(i32, i32)>,
@@ -199,6 +203,8 @@ impl Page {
 
     fn open(&mut self, v: View) {
         self.view = v;
+        self.facts.armed = None;
+        self.facts.power_refused = false;
         self.refresh_facts();
         self.scroll = Scroller::new(0, self.h, 0);
         self.fit_scroll();
@@ -246,6 +252,19 @@ impl Page {
         Ok(d)
     }
 
+    /// A tap on Restart or Shut down: the first arms the row, a second on the same row within [`ARMED_MS`] does it. When it works the call does not return.
+    fn power(&mut self, conn: &mut Connection, t: &mut OsTransport, id: Id, armed_before: Option<Id>) {
+        let fresh = sysinfo::now_ms().wrapping_sub(self.armed_at) < ARMED_MS;
+        if armed_before == Some(id) && fresh {
+            let what = if id == Id::Restart { eclipse_proto::power::RESTART } else { eclipse_proto::power::OFF };
+            self.facts.power_refused = conn.power(t, what).is_err();
+        } else {
+            self.facts.armed = Some(id);
+            self.armed_at = sysinfo::now_ms();
+            self.facts.power_refused = false;
+        }
+    }
+
     /// Flip one permission of the program whose page is open: the program manager keeps what the user takes away (from the program's next start).
     fn set_permission(&mut self, bit: u8) {
         let View::Program(i) = self.view else { return };
@@ -275,6 +294,8 @@ impl Page {
 
     /// A tap at page point (x, y). Returns whether the keyboard should be up, and whether the name field was left.
     fn tap(&mut self, conn: &mut Connection, t: &mut OsTransport, x: i32, y: i32) -> (bool, bool) {
+        // (a power row armed by the last tap stays armed for this one only)
+        let armed_before = self.facts.armed.take();
         let l = self.layout();
         let y = y - self.scroll.pixel();
         if let Some(f) = l.field.filter(|f| f.contains(x, y)) {
@@ -306,6 +327,7 @@ impl Page {
             (Id::Open(s), _) => self.open(View::Section(s)),
             (Id::Program(i), _) => self.open(View::Program(i)),
             (Id::Perm(bit), Hit::Toggle) => self.set_permission(bit),
+            (Id::Restart | Id::ShutDown, Hit::Row) => self.power(conn, t, id, armed_before),
             (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
             (Id::Timeout, Hit::Choose(n)) => self.set(conn, t, k::SCREEN_TIMEOUT, sections::TIMEOUTS[n].0),
             (Id::TextSize, Hit::Choose(n)) => self.set(conn, t, k::TEXT_SIZE, n as u32),
@@ -423,6 +445,7 @@ fn main(_c: &Ctx) -> u64 {
         saved: None,
         facts: Facts::default(),
         facts_minute: 0,
+        armed_at: 0,
         scroll: Scroller::new(0, sh as i32, 0),
         press: None,
         scrolling: false,
@@ -534,6 +557,11 @@ fn main(_c: &Ctx) -> u64 {
             page.refresh_facts();
             redraw = true;
         }
+        // an armed power row that was not tapped again goes back to its name
+        if page.facts.armed.is_some() && sysinfo::now_ms().wrapping_sub(page.armed_at) >= ARMED_MS {
+            page.facts.armed = None;
+            redraw = true;
+        }
         let moving = page.scroll.tick(sysinfo::now_ms());
         if redraw || moving {
             // (a page too long for a list is not drawn again until something changes)
@@ -546,6 +574,8 @@ fn main(_c: &Ctx) -> u64 {
             16
         } else if page.view == View::Section(Section::DateTime) {
             1000
+        } else if page.facts.armed.is_some() {
+            250
         } else {
             0
         };
