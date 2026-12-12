@@ -49,6 +49,8 @@ enum View {
     Program(usize),
     /// Security & accounts > Change passphrase.
     Passphrase,
+    /// Date & time > Set date and time by hand.
+    SetTime,
 }
 
 impl View {
@@ -59,7 +61,23 @@ impl View {
             View::Section(_) => Some(View::Index),
             View::Program(_) => Some(View::Section(Section::Programs)),
             View::Passphrase => Some(View::Section(Section::Security)),
+            View::SetTime => Some(View::Section(Section::DateTime)),
         }
+    }
+}
+
+impl View {
+    /// The headings over the text fields of a page that is a form (none: a list of rows).
+    fn heads(self) -> &'static [&'static str] {
+        match self {
+            View::Passphrase => &["Current passphrase", "New passphrase", "New passphrase again"],
+            View::SetTime => &["Date (year-month-day)", "Time (hour:minute, 24-hour)"],
+            _ => &[],
+        }
+    }
+
+    fn button(self) -> &'static str {
+        if self == View::SetTime { "Set date and time" } else { "Change passphrase" }
     }
 }
 
@@ -72,6 +90,9 @@ enum PassResult {
     Empty,
     Refused,
     Failed,
+    /// The time page: set, or not a date or time.
+    TimeSet,
+    TimeBad,
 }
 
 /// The longest passphrase, in characters (the protocol limits it in bytes).
@@ -152,7 +173,7 @@ impl Page {
         match self.view {
             View::Index => sections::index(),
             View::Section(s) => sections::rows(s, &|key| self.v(key), &self.facts),
-            View::Passphrase => Vec::new(),
+            View::Passphrase | View::SetTime => Vec::new(),
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(Vec::new, sections::program_rows),
         }
     }
@@ -183,9 +204,9 @@ impl Page {
         }
         let mut pass_fields = Vec::new();
         let mut pass_button = None;
-        if self.view == View::Passphrase {
+        if !self.view.heads().is_empty() {
             let field_h = (f.body.line_height() * 2).max(56);
-            for _ in 0..3 {
+            for _ in self.view.heads() {
                 y += f.small.line_height() + 6; // the heading over the field
                 pass_fields.push(Rect::new(m.margin, y, self.w - 2 * m.margin, field_h));
                 y += field_h + 10;
@@ -208,6 +229,7 @@ impl Page {
             View::Section(_) => Some("Settings"),
             View::Program(_) => Some("Programs"),
             View::Passphrase => Some("Security"),
+            View::SetTime => Some("Date & time"),
         }
     }
 
@@ -217,6 +239,7 @@ impl Page {
             View::Section(s) => String::from(s.title()),
             View::Program(i) => self.facts.programs.as_ref().and_then(|l| l.get(i)).map_or_else(|| String::from("Program"), |p| p.name.clone()),
             View::Passphrase => String::from("Passphrase"),
+            View::SetTime => String::from("Set time"),
         }
     }
 
@@ -247,6 +270,20 @@ impl Page {
         self.facts.power_refused = false;
         self.forget_passphrases();
         self.refresh_facts();
+        // the time page starts from what the clock says (in the zone)
+        for (i, f) in self.pass.iter_mut().enumerate() {
+            f.masked = v == View::Passphrase;
+            let _ = i;
+        }
+        if v == View::SetTime {
+            let zone = k::zone_minutes(self.v(k::TIME_ZONE));
+            if let Some(t) = wall_ms() {
+                let date = eclipse_ui::time::date_iso(t, zone);
+                let clock = eclipse_ui::time::clock_text(t, zone, true);
+                self.pass[0].set_text(&date);
+                self.pass[1].set_text(&clock);
+            }
+        }
         self.scroll = Scroller::new(0, self.h, 0);
         self.fit_scroll();
     }
@@ -280,9 +317,31 @@ impl Page {
                 self.open(parent);
             }
         } else if l.pass_button.is_some_and(|b| b.contains(x, y)) {
-            self.change_passphrase(conn, t);
+            self.submit_form(conn, t);
         }
         false
+    }
+
+    /// The button (or Enter in the last field) of a form page.
+    fn submit_form(&mut self, conn: &mut Connection, t: &mut OsTransport) {
+        if self.view == View::SetTime {
+            self.set_time(conn, t);
+        } else {
+            self.change_passphrase(conn, t);
+        }
+    }
+
+    /// Set the machine's date and time from what was typed (read in the time zone shown).
+    fn set_time(&mut self, conn: &mut Connection, t: &mut OsTransport) {
+        let zone = k::zone_minutes(self.v(k::TIME_ZONE));
+        self.pass_result = Some(match eclipse_ui::time::parse_local(self.pass[0].text(), self.pass[1].text(), zone) {
+            None => PassResult::TimeBad,
+            Some(ms) => match conn.set_time(t, ms) {
+                Ok(()) => PassResult::TimeSet,
+                Err(eclipse_proto::E_INVAL) => PassResult::TimeBad,
+                Err(_) => PassResult::Refused,
+            },
+        });
     }
 
     /// Ask the session service (through the compositor) to change the passphrase. What was typed is forgotten as soon as it has been sent.
@@ -347,17 +406,17 @@ impl Page {
                 }
             }
         }
-        if self.view == View::Passphrase {
+        if !self.view.heads().is_empty() {
             let small = face_of(l.f.small);
-            for (i, (r, head)) in l.pass_fields.iter().zip(["Current passphrase", "New passphrase", "New passphrase again"]).enumerate() {
+            for (i, (r, head)) in l.pass_fields.iter().zip(self.view.heads().iter().copied()).enumerate() {
                 d.label(l.m.margin, r.y - l.f.small.line_height() - 6 + oy, small, accent, 255, head)?;
                 self.pass[i].record_in(&mut d, r.translate(0, oy), l.f.body, accent, "", &pal)?;
             }
             if let Some(b) = l.pass_button {
                 let b = b.translate(0, oy);
                 d.fill(g(b), accent)?;
-                let w = l.f.body.width("Change passphrase");
-                d.label(b.x + (b.w - w) / 2, b.y + (b.h - l.f.body.line_height()) / 2, face_of(l.f.body), ON_ACCENT, 255, "Change passphrase")?;
+                let w = l.f.body.width(self.view.button());
+                d.label(b.x + (b.w - w) / 2, b.y + (b.h - l.f.body.line_height()) / 2, face_of(l.f.body), ON_ACCENT, 255, self.view.button())?;
                 if let Some(res) = self.pass_result {
                     let (text, colour) = match res {
                         PassResult::Changed => ("Passphrase changed.", ACCENTS[1]),
@@ -365,6 +424,8 @@ impl Page {
                         PassResult::Mismatch => ("The two new passphrases are not the same.", 0xE51400),
                         PassResult::Empty => ("Type the current and the new passphrase.", 0xE51400),
                         PassResult::Refused => ("Not allowed here.", 0xE51400),
+                        PassResult::TimeSet => ("Date and time set.", ACCENTS[1]),
+                        PassResult::TimeBad => ("That is not a date and time (2024 to 2100).", 0xE51400),
                         PassResult::Failed => ("Could not change it (at most 64 bytes).", 0xE51400),
                     };
                     d.label(l.m.margin, b.bottom() + 8, small, colour, 255, text)?;
@@ -423,7 +484,7 @@ impl Page {
         let armed_before = self.facts.armed.take();
         let l = self.layout();
         let y = y - self.scroll.pixel();
-        if self.view == View::Passphrase {
+        if !self.view.heads().is_empty() {
             let keyboard = self.tap_passphrase(conn, t, &l, x, y);
             self.fit_scroll();
             return (keyboard, false);
@@ -457,6 +518,7 @@ impl Page {
             (Id::Open(s), _) => self.open(View::Section(s)),
             (Id::Program(i), _) => self.open(View::Program(i)),
             (Id::ChangePassphrase, _) => self.open(View::Passphrase),
+            (Id::SetTime, _) => self.open(View::SetTime),
             (Id::Perm(bit), Hit::Toggle) => self.set_permission(bit),
             (Id::Restart | Id::ShutDown, Hit::Row) => self.power(conn, t, id, armed_before),
             (Id::Theme, Hit::Choose(n)) => self.set(conn, t, k::THEME, n as u32),
@@ -641,11 +703,11 @@ fn main(_c: &Ctx) -> u64 {
                     page.scroll.jump(e.a as i32 * 3 * 24);
                     redraw = true;
                 }
-                ev::KEY if e.b != 0 && page.view == View::Passphrase && page.pass_focus.is_some() => {
+                ev::KEY if e.b != 0 && !page.view.heads().is_empty() && page.pass_focus.is_some() => {
                     let i = page.pass_focus.unwrap_or(0);
                     match page.pass[i].key(e.a, e.d) {
                         // Enter: on to the next field, or (in the last) try the change
-                        Outcome::Submit if i + 1 < page.pass.len() => {
+                        Outcome::Submit if i + 1 < page.view.heads().len() => {
                             page.pass[i].focused = false;
                             page.pass[i + 1].focused = true;
                             page.pass_focus = Some(i + 1);
@@ -655,7 +717,7 @@ fn main(_c: &Ctx) -> u64 {
                             page.pass[i].focused = false;
                             page.pass_focus = None;
                             let _ = conn.want(&mut t, num, want::NO_TEXT_INPUT);
-                            page.change_passphrase(&mut conn, &mut t);
+                            page.submit_form(&mut conn, &mut t);
                             redraw = true;
                         }
                         Outcome::Changed => {

@@ -276,6 +276,14 @@ impl Host for OsHost {
         }
     }
 
+    fn set_time(&mut self, unix_ms: u64) -> i64 {
+        // SETTIME(unix_ns, admin): the power right is what lets the screen task set the clock
+        match self.power {
+            Some(slot) => svc(metallium_driver_rt::SETTIME, unix_ms.saturating_mul(1_000_000), slot, 0, 0, 0)[0] as i64,
+            None => -1,
+        }
+    }
+
     fn power(&mut self, what: u32) -> i64 {
         // POWER(admin, op): does not return when it works
         match self.power {

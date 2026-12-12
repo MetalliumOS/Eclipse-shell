@@ -26,6 +26,8 @@ pub struct SimHost {
     /// The user's passphrase as the pretend session service knows it, and the `change_passphrase` calls (current, new).
     pub passphrase: Vec<u8>,
     pub passphrase_calls: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `set_time` calls (milliseconds since 1970).
+    pub time_calls: Vec<u64>,
     /// `POWER` calls (0 off, 1 restart).
     pub power_calls: Vec<u32>,
     /// `logout` and `switch_user` calls, and whether the host lets them work.
@@ -101,6 +103,10 @@ impl Host for SimHost {
     }
     fn power(&mut self, what: u32) -> i64 {
         self.power_calls.push(what);
+        0
+    }
+    fn set_time(&mut self, unix_ms: u64) -> i64 {
+        self.time_calls.push(unix_ms);
         0
     }
     fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> i64 {

@@ -65,6 +65,21 @@ impl Server {
                 }
                 OK
             }
+            op::SET_TIME => {
+                if let Some(id) = self.policy.settings_authority() {
+                    if !host.is_program(sender, id) {
+                        return err(p::E_PERM);
+                    }
+                }
+                // (2024 to 2100, as the kernel takes it)
+                if !(1_704_067_200_000..4_102_444_800_000).contains(&w[1]) {
+                    return err(p::E_INVAL);
+                }
+                if host.set_time(w[1]) < 0 {
+                    return err(p::E_PERM);
+                }
+                OK
+            }
             op::PASSPHRASE => {
                 // only the settings program may change a passphrase
                 if let Some(id) = self.policy.settings_authority() {

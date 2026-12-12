@@ -81,6 +81,8 @@ pub enum Id {
     ShutDown,
     /// Security: open the page that changes the user's passphrase.
     ChangePassphrase,
+    /// Date & time: open the page that sets the date and time by hand.
+    SetTime,
 }
 
 pub const TIMEOUTS: [(u32, &str); 6] = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "Never")];
@@ -182,7 +184,7 @@ pub fn rows<'a>(s: Section, v: &dyn Fn(u32) -> u32, facts: &'a Facts) -> Vec<(Id
             out.push((Id::Clock24, Row::new("24-hour clock", Control::Switch(on(k::CLOCK_24H)))));
             out.push((Id::Zone, Row::new("Time zone", Control::Stepper(&facts.zone))));
             out.push(plain(Row::new("Set automatically", Control::Value("From the network (NTP), by the network service"))));
-            out.push(plain(Row::new("Set date and time by hand", Control::Link).unavailable(NOT_YET)));
+            out.push((Id::SetTime, Row::new("Set date and time by hand", Control::Link).note("Read in the time zone above. The network service sets it again when it next reaches a time server.")));
         }
         Section::Accessibility => {
             out.push((Id::TextSize, Row::new("Text size", Control::Choice { options: &TEXT_SIZES, selected: v(k::TEXT_SIZE) as usize })));

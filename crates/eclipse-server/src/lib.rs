@@ -68,6 +68,10 @@ pub trait Host {
     fn power(&mut self, _what: u32) -> i64 {
         -1
     }
+    /// Set the wall clock to `unix_ms` (milliseconds since 1970, UTC), if the compositor holds the right to. 0 when it was set; negative otherwise.
+    fn set_time(&mut self, _unix_ms: u64) -> i64 {
+        -1
+    }
     /// Change the passphrase of the user this screen belongs to through the session service, which checks `old`. 0 when it was changed; a negative `eclipse_proto` error otherwise
     /// (`E_AUTH`: `old` is wrong; `E_PERM`: there is no session service to ask).
     fn change_passphrase(&mut self, _old: &[u8], _new: &[u8]) -> i64 {

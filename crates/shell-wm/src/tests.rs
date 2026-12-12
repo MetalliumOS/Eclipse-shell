@@ -949,6 +949,22 @@ fn only_the_settings_program_may_switch_off_or_restart_the_machine() {
 }
 
 #[test]
+fn only_the_settings_program_sets_the_time_and_only_a_sane_one() {
+    use eclipse_proto as p;
+    let mut s = sim();
+    let mut a = Painter::connect(&mut s, 7);
+    let mut b = Painter::connect(&mut s, 8);
+    let _ = (a.pump(&mut s, RED), b.pump(&mut s, RED));
+    s.host.program_ids.insert(8, String::from("settings"));
+    assert_eq!(a.conn.set_time(&mut s.client(7), 1_800_000_000_000), Err(p::E_PERM));
+    assert_eq!(b.conn.set_time(&mut s.client(8), 5), Err(p::E_INVAL), "1970");
+    assert_eq!(b.conn.set_time(&mut s.client(8), 4_200_000_000_000), Err(p::E_INVAL), "2103");
+    assert!(s.host.time_calls.is_empty());
+    b.conn.set_time(&mut s.client(8), 1_800_000_000_000).unwrap();
+    assert_eq!(s.host.time_calls, [1_800_000_000_000]);
+}
+
+#[test]
 fn only_the_settings_program_changes_a_passphrase_and_only_with_the_current_one() {
     use eclipse_proto as p;
     let mut s = sim();
